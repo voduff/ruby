@@ -231,6 +231,11 @@ bool patchUpdateQuad() {
     return true;
 }
 
+bool canMoveObjects() {
+    constexpr std::uintptr_t kUpdateObjectSection = 0x227f50;
+    return !isHooked(reinterpret_cast<std::uint8_t const*>(base::get() + kUpdateObjectSection), nullptr);
+}
+
 void (*swapFunction())(void* window) {
     static auto* const function = [] {
         static constexpr std::uintptr_t kSwapBuffers = 0xd3490;

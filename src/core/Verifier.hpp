@@ -2,9 +2,11 @@
 // Test builds only (cmake -DRUBY_VERIFY=ON). In every frame, prepares the level twice from the same state, once by Ruby
 // and once by the engine, and compares all bytes of all sprites, their order and their vertices.
 #include "BatchPreparer.hpp"
+#include "ObjectMover.hpp"
 #include "ObjectPainter.hpp"
 #include "SectionCuller.hpp"
 
+#include <array>
 #include <cstring>
 #include <set>
 #include <string>
@@ -350,6 +352,47 @@ private:
         return x < at<int>(layer, SectionCuller::kLeft) || x > at<int>(layer, SectionCuller::kRight) || y < at<int>(layer, SectionCuller::kBottom) || y > at<int>(layer, SectionCuller::kTop);
     }
     Result m_result;
+};
+
+/// Moving: Ruby moves the objects, they are put back, and then the game moves them.
+class MoveVerifier {
+public:
+    template <class Original>
+    void run(GJBaseGameLayer* layer, cocos2d::CCArray* array, double dx, double dy, Original original) {
+        std::vector<GameObject*> objects;
+        for (int i = 0; i < BatchPreparer::countSprites(array); ++i) objects.push_back(static_cast<GameObject*>(array->data->arr[i]));
+        using State = std::array<char, kEnd - kBegin>;
+        std::vector<State> before(objects.size()), byRuby(objects.size());
+        std::vector<char> leaves(objects.size());
+        std::vector<std::pair<int, int>> sections(objects.size());
+        for (std::size_t i = 0; i < objects.size(); ++i) {
+            std::memcpy(&before[i], reinterpret_cast<char*>(objects[i]) + kBegin, sizeof(State));
+            sections[i] = {objects[i]->m_outerSectionIndex, objects[i]->m_middleSectionIndex};
+        }
+        for (std::size_t i = 0; i < objects.size(); ++i) {
+            ObjectMover::place(layer, objects[i], dx, dy);
+            leaves[i] = ObjectMover::leavesSection(layer, objects[i]);
+        }
+        for (std::size_t i = 0; i < objects.size(); ++i) std::memcpy(&byRuby[i], reinterpret_cast<char*>(objects[i]) + kBegin, sizeof(State));
+        for (std::size_t i = objects.size(); i-- > 0;) std::memcpy(reinterpret_cast<char*>(objects[i]) + kBegin, &before[i], sizeof(State));
+        original();
+        ++m_calls;
+        for (std::size_t i = 0; i < objects.size(); ++i) {
+            auto const* now = reinterpret_cast<char*>(objects[i]) + kBegin;
+            // Leaving a section can mark the object at 0x3ee, which updateObjectSection() does by itself.
+            byRuby[i][0x3ee - kBegin] = now[0x3ee - kBegin];
+            m_different += std::memcmp(now, &byRuby[i], sizeof(State)) != 0;
+            bool const hasLeft = sections[i] != std::pair{objects[i]->m_outerSectionIndex, objects[i]->m_middleSectionIndex};
+            m_missed += hasLeft && !leaves[i];
+            m_left += hasLeft;
+        }
+        m_objects += objects.size();
+        if (m_calls % 20000 == 0) geode::log::info("verify moving: {} calls, {} objects, {} left their section | different: {} objects, {} missed", m_calls, m_objects, m_left, m_different, m_missed);
+    }
+
+private:
+    static constexpr std::size_t kBegin = 0x280, kEnd = 0x520;
+    std::uint64_t m_calls = 0, m_objects = 0, m_left = 0, m_different = 0, m_missed = 0;
 };
 
 }  // namespace ruby

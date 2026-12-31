@@ -23,6 +23,8 @@ using IsPlainSprite = bool (*)(cocos2d::CCSprite* sprite);
 
 class BatchPreparer {
 public:
+    using Quad = cocos2d::ccV3F_C4B_T2F_Quad;
+
     struct Stats {
         int batches = 0, sorted = 0, sprites = 0, chunks = 0, leftovers = 0;
     };
@@ -52,7 +54,7 @@ public:
         // of sprites after that. Without sorting, the engine's loops simply end at the first gap.
         const int count = needsSort ? static_cast<int>(children->data->num) : countSprites(children);
         if (count == 0 && !needsSort) return;
-        m_nodes.push_back({node, count, needsSort, turn, 0, 0, false});
+        m_nodes.push_back({node, count, needsSort, turn, 0, 0, false, nullptr, 0});
         m_added += count;
     }
 
@@ -73,13 +75,23 @@ public:
         finish();
     }
 
-    void begin(ThreadPool& pool) {
+    /// How many quads all the nodes have together.
+    int quads() const {
+        int count = 0;
+        for (Node const& node : m_nodes) count += static_cast<int>(node.node->m_pobTextureAtlas->m_uTotalQuads);
+        return count;
+    }
+
+    /// @param memory room for quads(), where the threads also write the finished quads to. Can be nullptr.
+    void begin(ThreadPool& pool, Quad* memory = nullptr) {
         m_stats = {};
         m_stats.batches = size();
         // In the order of drawing. Among those that have to be sorted, the biggest come first, as they take longest.
         std::sort(m_nodes.begin(), m_nodes.end(), [](Node const& a, Node const& b) { return a.turn < b.turn; });
         m_sorts.clear();
         m_chunks.clear();
+        m_copies.clear();
+        m_nextCopy.store(0, std::memory_order_relaxed);
         if (m_states.size() < m_nodes.size()) m_states = std::vector<State>(m_nodes.size() * 2);
         for (int i = 0; i < size(); ++i) {
             Node& node = m_nodes[i];
@@ -89,6 +101,13 @@ public:
                 m_chunks.push_back({i, begin, std::min(begin + kChunk, node.sprites), 0, false, {}});
             }
             node.lastChunk = static_cast<int>(m_chunks.size());
+            node.copy = memory;
+            node.quads = static_cast<int>(node.node->m_pobTextureAtlas->m_uTotalQuads);
+            if (memory) {
+                for (int begin = 0; begin < node.quads; begin += kCopy) m_copies.push_back({i, begin, std::min(kCopy, node.quads - begin)});
+                memory += node.quads;
+            }
+            m_states[i].copiesLeft.store(memory ? (node.quads + kCopy - 1) / kCopy : 0, std::memory_order_relaxed);
             m_states[i].isSorted.store(!node.needsSort, std::memory_order_relaxed);
             m_states[i].chunksLeft.store(node.lastChunk - node.firstChunk, std::memory_order_relaxed);
             m_stats.sprites += node.sprites;
@@ -111,7 +130,8 @@ public:
         Node& node = m_nodes[index];
         if (node.isFinished) return;
         State& state = m_states[index];
-        while (!state.isSorted.load(std::memory_order_acquire) || state.chunksLeft.load(std::memory_order_acquire) > 0) {
+        while (!state.isSorted.load(std::memory_order_acquire) || state.chunksLeft.load(std::memory_order_acquire) > 0 ||
+               state.copiesLeft.load(std::memory_order_acquire) > 0) {
             if (!step(0)) _mm_pause();
         }
         node.isFinished = true;
@@ -125,7 +145,16 @@ public:
             }
             m_stats.leftovers += static_cast<int>(chunk.leftovers.size());
             for (cocos2d::CCSprite* sprite : chunk.leftovers) sprite->updateTransform();
+            if (!chunk.leftovers.empty() && node.copy) std::memcpy(node.copy, atlas->m_pQuads, node.quads * sizeof(Quad));
         }
+    }
+
+    /// Where the finished quads of a node are. nullptr if the engine should draw it: there was no room, or nothing has
+    /// changed, and OpenGL still has the quads from last time.
+    Quad const* copyOf(int index) const {
+        Node const& node = m_nodes[index];
+        cocos2d::CCTextureAtlas* const atlas = node.node->m_pobTextureAtlas;
+        return atlas->isDirty() && static_cast<int>(atlas->m_uTotalQuads) == node.quads ? node.copy : nullptr;
     }
 
     /// Returns when all nodes are complete and no thread is at work any more.
@@ -147,10 +176,16 @@ private:
         bool needsSort;
         int turn, firstChunk, lastChunk;
         bool isFinished;
+        Quad* copy = nullptr;
+        int quads = 0;
     };
+    struct Copy {
+        int node, begin, count;
+    };
+    static constexpr int kCopy = 256;
     struct alignas(64) State {
         std::atomic<bool> isSorted{false};
-        std::atomic<int> chunksLeft{0};
+        std::atomic<int> chunksLeft{0}, copiesLeft{0};
     };
     struct Chunk {
         int node, begin, end;
@@ -175,9 +210,9 @@ private:
             }
         }
         int const count = static_cast<int>(m_chunks.size());
-        if (m_nextChunk.load(std::memory_order_relaxed) >= count) return false;
+        if (m_nextChunk.load(std::memory_order_relaxed) >= count) return copyStep();
         int const i = m_nextChunk.fetch_add(1, std::memory_order_relaxed);
-        if (i >= count) return false;
+        if (i >= count) return copyStep();
         Chunk& chunk = m_chunks[i];
         State& state = m_states[chunk.node];
         while (!state.isSorted.load(std::memory_order_acquire)) _mm_pause();
@@ -187,6 +222,20 @@ private:
             transform(static_cast<cocos2d::CCSprite*>(sprites[j]), chunk, thread);
         }
         state.chunksLeft.fetch_sub(1, std::memory_order_release);
+        return true;
+    }
+
+    bool copyStep() {
+        int const count = static_cast<int>(m_copies.size());
+        if (m_nextCopy.load(std::memory_order_relaxed) >= count) return false;
+        int const i = m_nextCopy.fetch_add(1, std::memory_order_relaxed);
+        if (i >= count) return false;
+        Copy const& copy = m_copies[i];
+        State& state = m_states[copy.node];
+        while (state.chunksLeft.load(std::memory_order_acquire) > 0) _mm_pause();
+        Node const& node = m_nodes[copy.node];
+        std::memcpy(node.copy + copy.begin, node.node->m_pobTextureAtlas->m_pQuads + copy.begin, copy.count * sizeof(Quad));
+        state.copiesLeft.fetch_sub(1, std::memory_order_release);
         return true;
     }
 
@@ -452,6 +501,8 @@ private:
     IsPlainSprite m_isPlain;
     std::vector<Node> m_nodes;
     std::vector<Chunk> m_chunks;
+    std::vector<Copy> m_copies;
+    alignas(64) std::atomic<int> m_nextCopy{0};
     std::vector<State> m_states;
     std::vector<int> m_sorts;
     ThreadPool* m_pool = nullptr;

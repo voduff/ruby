@@ -19,6 +19,9 @@ bool isPlainObject(GameObject* object);
 /// function by one that does the same, but only writes them if there is something to change.
 bool patchUpdateQuad();
 
+/// Whether nobody has changed what ObjectMover does itself.
+bool canMoveObjects();
+
 /// The engine's glfwSwapBuffers(), or nullptr if it isn't where it should be.
 void (*swapFunction())(void* window);
 

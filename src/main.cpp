@@ -6,15 +6,18 @@
 #include <Geode/modify/CCEGLView.hpp>
 #include <Geode/modify/CCScheduler.hpp>
 #include <Geode/modify/CCSpriteBatchNode.hpp>
+#include <Geode/modify/CCTextureAtlas.hpp>
 #include <Geode/modify/GJBaseGameLayer.hpp>
 #include <Geode/modify/GJEffectManager.hpp>
 #include <Geode/modify/PlayLayer.hpp>
 
 #include "core/BatchPreparer.hpp"
+#include "core/ObjectMover.hpp"
 #include "core/ObjectPainter.hpp"
 #include "core/SectionCuller.hpp"
 #include "core/SwapThread.hpp"
 #include "core/Timing.hpp"
+#include "core/VertexRing.hpp"
 #ifdef RUBY_VERIFY
 #include "core/Verifier.hpp"
 #endif
@@ -115,6 +118,7 @@ public:
     void endLevel() {
         m_batchNodes = nullptr;
         m_preparer.finish();
+        if (std::exchange(m_usesRing, false)) m_ring.end();
 #ifdef RUBY_VERIFY
         m_overlapVerifier.onEnd();
 #endif
@@ -138,7 +142,9 @@ public:
         if (!m_preparer.isWorthwhile()) return;
         m_busyFrames = kStayAwake;
         RUBY_SINCE("8 before first node");
-        m_preparer.begin(m_pool);
+        auto* const memory = m_ring.begin(m_preparer.quads());
+        m_usesRing = memory != nullptr;
+        m_preparer.begin(m_pool, memory);
         // While the screen flashes, the layer draws in several passes and changes things in between.
         if (m_isFlashing) m_preparer.finish();
         RUBY_SINCE("9 start preparing");
@@ -160,6 +166,23 @@ public:
         m_overlapVerifier.onDraw(node);
 #endif
         return true;
+    }
+
+    /// Draws the node's quads from where the threads have put them. They have to be the ones of the atlas.
+    bool draw(CCTextureAtlas* atlas) {
+        if (m_drawnNode == nullptr || !m_usesRing || atlas != m_drawnNode->getTextureAtlas()) return false;
+        auto const* quads = m_preparer.copyOf(m_known[m_drawnNode].index);
+        if (!quads) return false;
+        m_ring.draw(atlas, quads);
+        // The atlas stays "dirty": OpenGL's own copy of it is out of date, should the engine ever draw it again.
+        return true;
+    }
+    void setDrawnNode(CCSpriteBatchNode* node) { m_drawnNode = node; }
+    void forgetWindow() { m_ring.forget(); }
+
+    bool canMove() {
+        check();
+        return m_isEnabled && m_canMove;
     }
     bool isPrepared(CCSpriteBatchNode* node) const {
         auto const found = m_known.find(node);
@@ -183,6 +206,7 @@ private:
         if (std::exchange(m_isChecked, true)) return;
         m_isUsable = ruby::isEngineUntouched();
         if (!m_isUsable) return;
+        m_canMove = ruby::canMoveObjects();
         m_canPaint = ruby::isGameUntouched() && ruby::patchUpdateQuad();
         m_canSwapAside = ruby::swapFunction() != nullptr;
         m_pool.start(m_threads);
@@ -228,6 +252,9 @@ private:
 
     ruby::ThreadPool m_pool;
     ruby::SwapThread m_swapThread;
+    ruby::VertexRing m_ring;
+    CCSpriteBatchNode* m_drawnNode = nullptr;
+    bool m_usesRing = false;
     ruby::BatchPreparer m_preparer{&ruby::isPlainSprite};
     ruby::ObjectPainter m_painter{&ruby::isPlainObject};
     ruby::SectionCuller m_culler;
@@ -244,7 +271,7 @@ private:
     std::uint64_t m_frame = 0;
     int m_busyFrames = 0;
     int m_threads = automaticThreads();
-    bool m_isEnabled = true, m_isChecked = false, m_isUsable = false, m_canPaint = false, m_canSwapAside = false;
+    bool m_isEnabled = true, m_isChecked = false, m_isUsable = false, m_canPaint = false, m_canSwapAside = false, m_canMove = false;
 };
 
 }  // namespace
@@ -327,8 +354,36 @@ class $modify(CCSpriteBatchNode) {
         if (!Renderer::get().isPrepared(this)) return CCSpriteBatchNode::draw();
         // All that the engine does with the children here is to place them, and that is done.
         CCArray* const children = std::exchange(m_pChildren, nullptr);
+        Renderer::get().setDrawnNode(this);
         CCSpriteBatchNode::draw();
+        Renderer::get().setDrawnNode(nullptr);
         m_pChildren = children;
+    }
+};
+
+class $modify(CCTextureAtlas) {
+    static void onModify(auto& self) {
+        (void)self.setHookPriority("cocos2d::CCTextureAtlas::drawQuads", Priority::VeryLate);
+    }
+
+    void drawQuads() {
+        if (!Renderer::get().draw(this)) CCTextureAtlas::drawQuads();
+    }
+};
+
+class $modify(GJBaseGameLayer) {
+    static void onModify(auto& self) {
+        (void)self.setHookPriority("GJBaseGameLayer::moveObjects", Priority::VeryLate);
+    }
+
+    void moveObjects(CCArray* objects, double dx, double dy, bool lockPlayerY) {
+        if (!Renderer::get().canMove()) return GJBaseGameLayer::moveObjects(objects, dx, dy, lockPlayerY);
+#ifdef RUBY_VERIFY
+        static ruby::MoveVerifier verifier;
+        verifier.run(this, objects, dx, dy, [&] { GJBaseGameLayer::moveObjects(objects, dx, dy, lockPlayerY); });
+#else
+        ruby::ObjectMover::move(this, objects, dx, dy);
+#endif
     }
 };
 
@@ -349,6 +404,7 @@ class $modify(CCEGLView) {
 
     void toggleFullScreen(bool fullscreen, bool borderless, bool fix) {
         Renderer::get().swapThread().wait();
+        Renderer::get().forgetWindow();
         CCEGLView::toggleFullScreen(fullscreen, borderless, fix);
     }
 
