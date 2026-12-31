@@ -1,5 +1,5 @@
 export const repo = 'https://github.com/voduff/ruby'
-export const release = 'v1.2.0'
+export const release = 'v1.2.1'
 
 const file = (game) => `voduff.ruby-${game}.geode`
 export const versions = [
@@ -11,7 +11,7 @@ export const versions = [
       { level: 'Thinking Space II', vanilla: 853, ruby: 2082 },
       { level: 'Amethyst', vanilla: 1153, ruby: 2441 },
     ],
-    about: 'Average of three runs each, over the first 5000 frames.',
+    about: 'Average of three runs each, over the first 5000 frames. Measured with v1.2.0. Expect a bit less with v1.2.1, which fixes a frozen picture.',
   },
   {
     game: '2.209',
@@ -22,7 +22,7 @@ export const versions = [
       { level: 'Thinking Space II', vanilla: 795, ruby: 1624 },
       { level: 'Amethyst', vanilla: 1104, ruby: 1821 },
     ],
-    about: 'Average of three runs each, over the first 5000 frames.',
+    about: 'Average of three runs each, over the first 5000 frames. Measured with v1.2.0. Expect a bit less with v1.2.1, which fixes a frozen picture.',
   },
   {
     game: '2.2081',
@@ -34,7 +34,7 @@ export const versions = [
       { level: 'Flamewall', vanilla: 2214, ruby: 4018 },
       { level: 'Through the Decay', vanilla: 3338, ruby: 3146 },
     ],
-    about: 'Through the Decay has little on screen. Ruby made it 6% slower.',
+    about: 'Through the Decay has little on screen. Ruby made it 6% slower. Measured with v1.1.0. Expect a bit less with v1.2.1, which fixes a frozen picture.',
   },
 ]
 
@@ -79,7 +79,7 @@ export const questions = [
   },
   {
     q: 'Does it get along with other mods?',
-    a: 'If another mod changes a function that Ruby needs, Ruby hands that part back to the game and writes a line in Geode’s log. On 2.2081 it ran next to 15 mods, Mega Hack and Click Between Frames among them. Nobody has tested that on the newer versions yet.',
+    a: 'If another mod changes a function that Ruby needs, Ruby hands that part back to the game and writes a line in Geode’s log. On 2.2081 it ran next to 15 mods, Mega Hack and Click Between Frames among them. It misses one function that Mega Hack changes, so an option there may not work properly. Nobody has tested other mods on the newer versions yet.',
   },
   {
     q: 'Can I use it on my phone or a Mac?',

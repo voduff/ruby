@@ -19,7 +19,5 @@ bool isPlainObject(GameObject* object);
 /// function by one that does the same, but only writes them if there is something to change.
 bool patchUpdateQuad();
 
-/// The engine's glfwSwapBuffers(), or nullptr if it isn't where it should be.
-void (*swapFunction())(void* window);
 
 }  // namespace ruby

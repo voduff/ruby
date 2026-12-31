@@ -219,14 +219,4 @@ bool patchUpdateQuad() {
     return true;
 }
 
-void (*swapFunction())(void* window) {
-    static auto* const function = [] {
-        static constexpr std::uint8_t kStart[] = {0x83, 0x3d}, kEnd[] = {0x48, 0xff, 0xa1, 0x50, 0x02, 0x00, 0x00};  // ends in jmp [window+0x250]
-        auto* const code = reinterpret_cast<std::uint8_t const*>(GetModuleHandleA("libcocos2d.dll")) + engine::kSwapBuffers;
-        bool const isRight = std::memcmp(code, kStart, sizeof kStart) == 0 && std::memcmp(code + 0x2f, kEnd, sizeof kEnd) == 0;
-        return isRight ? reinterpret_cast<void (*)(void*)>(const_cast<std::uint8_t*>(code)) : nullptr;
-    }();
-    return function;
-}
-
 }  // namespace ruby

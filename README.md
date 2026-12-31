@@ -24,6 +24,8 @@ Geode never fully supported 2.209. It runs there in what it calls forward compat
   <img src="docs/images/benchmark-light.png" alt="Bar chart of the frame rates in the table below, plus Through the Decay, which goes from 3338 to 3146 fps">
 </picture>
 
+These were measured with version 1.2.0 or older. Those versions handed finished frames to the system on a thread of their own, which could freeze the picture, so 1.2.1 no longer does. I haven't measured 1.2.1 yet. Expect a bit less than the numbers below.
+
 | Level | Timestep | Whole run | Heaviest 300 frames |
 |---|---|---|---|
 | Thinking Space II | 1/240 s | 555 to 1807 fps (3.3x) | 354 to 1475 fps (4.2x) |
@@ -63,7 +65,7 @@ Download the file for your version of the game from the [latest release](https:/
 | Extra Threads | 0 picks a number for your CPU, at most 5 |
 | Stay On One Chip | For CPUs with several third level caches. Leave it on |
 
-If another mod changes the same functions of the game, Ruby leaves those to the game and says so in Geode's log.
+If another mod changes the same functions of the game, Ruby leaves those to the game and says so in Geode's log. It doesn't notice this for every function yet. Mega Hack changes one of those it misses, `applyEnterEffect`, so an option of Mega Hack may not work properly.
 
 ## How it works
 
@@ -72,14 +74,14 @@ If another mod changes the same functions of the game, Ruby leaves those to the 
   <img src="docs/images/frame-light.png" alt="Timeline of one frame. Vanilla does everything one after the other in 1.63 ms. With Ruby, five helpers and a swap thread work at the same time, and it takes 0.65 ms.">
 </picture>
 
-*Both tied to one chip of the CPU, with a timestep of 1/240 s.*
+*Both tied to one chip of the CPU, with a timestep of 1/240 s. The picture shows version 1.2.0. Since 1.2.1 there is no swap thread, and the main thread waits as it does without Ruby.*
 
 | Step of a frame | Vanilla | With Ruby | Source |
 |---|---|---|---|
 | Find the objects on screen | one core, three passes | several cores, one pass | [SectionCuller](src/core/SectionCuller.hpp) |
 | Their colour, opacity and position | one core | several, for most objects | [ObjectPainter](src/core/ObjectPainter.hpp) |
 | Order and place all sprites | one core, before drawing | several, while the first are being drawn | [BatchPreparer](src/core/BatchPreparer.hpp) |
-| Hand the frame to the system | the game waits | another thread waits, unless vertical sync is on | [SwapThread](src/core/SwapThread.hpp) |
+| Hand the frame to the system | the game waits | the game waits | |
 | Physics, triggers, special objects, OpenGL | one core | one core, the game's own code | |
 
 Physics can't be split because each step needs the result of the one before. OpenGL only takes commands from one thread.

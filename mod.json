@@ -5,7 +5,7 @@
 	},
 	"id": "voduff.ruby",
 	"name": "Ruby",
-	"version": "v1.2.0",
+	"version": "v1.2.1",
 	"developer": "voduff",
 	"description": "Spreads drawing over several CPU cores. More FPS in busy levels, same look.",
 	"settings": {

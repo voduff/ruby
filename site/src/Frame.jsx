@@ -60,6 +60,7 @@ export default function Frame() {
           <li key={kind} className="flex items-center gap-2"><span className={`size-3 ${colors[kind]}`} />{name}</li>
         ))}
       </ul>
+      <p className="mt-4 text-sm text-fog">Measured with v1.2.0. Since v1.2.1 the main thread waits for the system itself, so a frame takes a bit longer.</p>
     </div>
   )
 }

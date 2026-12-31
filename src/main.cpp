@@ -4,8 +4,6 @@
 #include "GameVersion.hpp"
 
 #include <Geode/Geode.hpp>
-#include <Geode/modify/CCEGLView.hpp>
-#include <Geode/modify/CCScheduler.hpp>
 #include <Geode/modify/CCSpriteBatchNode.hpp>
 #include <Geode/modify/GJBaseGameLayer.hpp>
 #include <Geode/modify/GJEffectManager.hpp>
@@ -15,7 +13,6 @@
 #include "core/CacheGroup.hpp"
 #include "core/ObjectPainter.hpp"
 #include "core/SectionCuller.hpp"
-#include "core/SwapThread.hpp"
 #include "core/Timing.hpp"
 #ifdef RUBY_VERIFY
 #include "core/Verifier.hpp"
@@ -173,13 +170,6 @@ public:
         return found != m_known.end() && found->second.frame == m_frame;
     }
 
-    /// Whether this frame can be handed over by another thread. With vertical sync, waiting is the point: going on early
-    /// would mean to read the player's input early, too.
-    bool canSwapAside() const {
-        return m_isEnabled && m_canSwapAside && m_busyFrames > 0 && !CCApplication::get()->getVerticalSyncEnabled() && !CCDirector::get()->isPaused();
-    }
-    ruby::SwapThread& swapThread() { return m_swapThread; }
-
     void forgetLevel() { m_known.clear(); }
 
 private:
@@ -191,7 +181,6 @@ private:
         m_isUsable = ruby::isEngineUntouched();
         if (!m_isUsable) return;
         m_canPaint = ruby::isGameUntouched() && ruby::patchUpdateQuad();
-        m_canSwapAside = ruby::swapFunction() != nullptr;
         if (Mod::get()->getSettingValue<bool>("one-cache")) s_processors = ruby::largestCacheGroup();
         if (s_processors) {
             stayTogether();
@@ -241,7 +230,6 @@ private:
 
     static inline KAFFINITY s_processors = 0;
     ruby::ThreadPool m_pool;
-    ruby::SwapThread m_swapThread;
     ruby::BatchPreparer m_preparer{&ruby::isPlainSprite};
     ruby::ObjectPainter m_painter{&ruby::isPlainObject};
     ruby::SectionCuller m_culler;
@@ -258,7 +246,7 @@ private:
     std::uint64_t m_frame = 0;
     int m_busyFrames = 0;
     int m_threads = automaticThreads();
-    bool m_isEnabled = true, m_isChecked = false, m_isUsable = false, m_canPaint = false, m_canSwapAside = false;
+    bool m_isEnabled = true, m_isChecked = false, m_isUsable = false, m_canPaint = false;
 };
 
 /// In another version of the game, the functions are elsewhere, and a hook would destroy something.
@@ -387,45 +375,5 @@ class $modify(CCSpriteBatchNode) {
         CCArray* const children = std::exchange(m_pChildren, nullptr);
         CCSpriteBatchNode::draw();
         m_pChildren = children;
-    }
-};
-
-class $modify(CCEGLView) {
-    static void onModify(auto& self) {
-        keepOutOfWrongGame(self);
-        // The last one, when all that other mods draw on top is there.
-        (void)self.setHookPriority("cocos2d::CCEGLView::swapBuffers", Priority::VeryLate);
-    }
-
-    void swapBuffers() {
-        auto& renderer = Renderer::get();
-        renderer.swapThread().wait();
-        auto* const window = getWindow();
-        if (!window || !renderer.canSwapAside()) return CCEGLView::swapBuffers();
-        glFlush();  // so that the other thread finds everything drawn
-        renderer.swapThread().begin(ruby::swapFunction(), window, &Renderer::stayTogether);
-    }
-
-    void toggleFullScreen(bool fullscreen, bool borderless, bool fix) {
-        Renderer::get().swapThread().wait();
-        CCEGLView::toggleFullScreen(fullscreen, borderless, fix);
-    }
-
-    void end() {
-        Renderer::get().swapThread().wait();
-        CCEGLView::end();
-    }
-};
-
-// The director updates everything first, and only then clears the screen and draws.
-class $modify(CCScheduler) {
-    static void onModify(auto& self) {
-        keepOutOfWrongGame(self);
-        (void)self.setHookPriority("cocos2d::CCScheduler::update", Priority::VeryLate);
-    }
-
-    void update(float dt) {
-        CCScheduler::update(dt);
-        Renderer::get().swapThread().wait();
     }
 };
