@@ -7,6 +7,7 @@
 //   RUBY_BENCH_DT=<seconds>    timestep of a frame, default 1/60
 //   RUBY_BENCH_CYCLE=1         restart every 150 frames, switch Ruby off and on, leave the level, play it again, and open it
 //                              in the editor
+//   RUBY_BENCH_GPU=1           also measure the graphics card's time per frame, into gpu.csv
 //   RUBY_BENCH_PROFILE=1       sample where the main thread is, into samples.txt: frame, stage, module, offset
 #include <Geode/Geode.hpp>
 #include <Geode/modify/CCDirector.hpp>
@@ -109,6 +110,41 @@ void writeSamples() {
     }
 }
 
+/// Time that the graphics card spends between two swaps, with a few frames' delay.
+struct GpuTimer {
+    static constexpr int kQueries = 8;
+    using Gen = void(APIENTRY*)(GLsizei, GLuint*);
+    using Begin = void(APIENTRY*)(GLenum, GLuint);
+    using End = void(APIENTRY*)(GLenum);
+    using Get = void(APIENTRY*)(GLuint, GLenum, unsigned long long*);
+    static constexpr GLenum kElapsed = 0x88BF, kResult = 0x8866;
+    Gen gen = nullptr;
+    Begin begin;
+    End end;
+    Get get;
+    GLuint queries[kQueries];
+    int count = 0;
+    std::vector<double> times;
+    void onSwap() {
+        if (!gen) {
+            gen = reinterpret_cast<Gen>(wglGetProcAddress("glGenQueries"));
+            begin = reinterpret_cast<Begin>(wglGetProcAddress("glBeginQuery"));
+            end = reinterpret_cast<End>(wglGetProcAddress("glEndQuery"));
+            get = reinterpret_cast<Get>(wglGetProcAddress("glGetQueryObjectui64v"));
+            gen(kQueries, queries);
+        } else {
+            end(kElapsed);
+        }
+        if (count >= kQueries) {
+            unsigned long long elapsed = 0;
+            get(queries[count % kQueries], kResult, &elapsed);
+            times.push_back(elapsed * 1e-6);
+        }
+        begin(kElapsed, queries[count % kQueries]);
+        ++count;
+    }
+} g_gpu;
+
 void screenshot(int frame) {
     GLint vp[4];
     glGetIntegerv(GL_VIEWPORT, vp);
@@ -133,6 +169,10 @@ void finish() {
     }
     f.close();
     g.hashes.close();
+    if (!g_gpu.times.empty()) {
+        std::ofstream gpu(g.out + "/gpu.csv");
+        for (double t : g_gpu.times) gpu << t << "\n";
+    }
     log::info("bench finished: {} frames", g.rows.size());
     Sleep(1500);  // the log is written by another thread
     TerminateProcess(GetCurrentProcess(), 0);
@@ -296,6 +336,8 @@ class $modify(CCTextureAtlas) {
 class $modify(CCEGLView) {
     void swapBuffers() {
         if (g.playing && g.shots.contains(g.frame)) screenshot(g.frame);
+        static bool const measuresGpu = env("RUBY_BENCH_GPU") == "1";
+        if (g.playing && measuresGpu) g_gpu.onSwap();
         {
             StageTimer t(kSwap);
             CCEGLView::swapBuffers();
