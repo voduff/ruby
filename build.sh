@@ -28,9 +28,13 @@ for arg in "$@"; do case "$arg" in
   *) echo "unknown option: $arg" >&2; exit 2 ;;
 esac; done
 
+# Compilers write the paths of source files into the result. This leaves out the home folder and with it the user's name.
+private="-ffile-prefix-map=$HOME=~"
+
 if [ ! -f "$src/$out/build.ninja" ]; then
   cmake -S "$src" -B "$src/$out" "${extra[@]}" -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo \
     -DCMAKE_TOOLCHAIN_FILE="$CROSS/clang-msvc-sdk/clang-msvc.cmake" -DSPLAT_DIR="$CROSS/splat" -DHOST_ARCH=x86_64 \
+    -DCMAKE_C_FLAGS="$private" -DCMAKE_CXX_FLAGS="$private" -DCMAKE_SHARED_LINKER_FLAGS="-Wl,/pdbaltpath:%_PDB%" \
     -DGEODE_DISABLE_PRECOMPILED_HEADERS=OFF -DGEODE_DONT_INSTALL_MODS=ON \
     -DSKIP_BUILDING_CODEGEN=OFF  # the prebuilt generator only fits the newest Geode; build the one matching the bindings
 fi

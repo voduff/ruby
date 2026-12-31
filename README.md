@@ -37,7 +37,7 @@ On CPUs with two chips, like the 7950X3D, some of the gain comes from Ruby keepi
 
 ## Install
 
-There are no downloads yet, so [build it](#build), then copy `build/voduff.ruby.geode` into `geode/mods` in the game's folder.
+Download `voduff.ruby.geode` from the [latest release](https://github.com/voduff/ruby/releases/latest) and put it into `geode/mods` in the game's folder. You can also [build it](#build) yourself.
 
 | Setting | What it does |
 |---|---|
