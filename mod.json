@@ -5,7 +5,7 @@
 	},
 	"id": "voduff.ruby",
 	"name": "Ruby",
-	"version": "v1.0.0",
+	"version": "v1.1.0",
 	"developer": "voduff",
 	"description": "Prepares the level's sprites on several CPU cores instead of one, for more FPS in busy levels. Looks exactly the same.",
 	"settings": {
