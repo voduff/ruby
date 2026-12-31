@@ -10,6 +10,8 @@
 #include "ThreadPool.hpp"
 
 #include <algorithm>
+#include <cmath>
+#include <cstdint>
 #include <cstring>
 #include <vector>
 
@@ -130,7 +132,7 @@ private:
 
     void work(int thread) {
         for (int i; (i = m_nextSort.fetch_add(1, std::memory_order_relaxed)) < m_sortCount;) {
-            m_nodes[i].node->sortAllChildren();
+            sort(m_nodes[i].node, thread);
             m_isSorted[i].store(true, std::memory_order_release);
         }
         const int count = static_cast<int>(m_chunks.size());
@@ -157,11 +159,202 @@ private:
         }
     }
 
+    // -- order ----------------------------------------------------------------------------------
+
+    /// Fields of the engine's objects without a public name, in libcocos2d.dll 2.2081.
+    enum Field : std::size_t {
+        kPlaceAmongChildren = 0x24, kPlaceInAtlas = 0x28, kZOrder = 0x2c, kArrival = 0x30, kIsMoved = 0x112, kHasExtraTransform = 0x11d,
+        kPlacedX = 0x114, kPlacedY = 0x118,
+    };
+    template <class Type>
+    static Type& at(void* object, std::size_t offset) { return *reinterpret_cast<Type*>(static_cast<char*>(object) + offset); }
+
+    struct Keyed {
+        std::uint64_t key;
+        cocos2d::CCObject* sprite;
+        bool operator<(Keyed const& other) const { return key < other.key; }
+    };
+    struct Placed {
+        cocos2d::CCSprite* sprite;
+        int from;
+    };
+    /// Memory that each thread keeps.
+    struct alignas(64) Workspace {
+        std::vector<Keyed> keyed, merged;
+        std::vector<Placed> placed;
+        std::vector<cocos2d::ccV3F_C4B_T2F_Quad> quads;
+        std::uintptr_t plainClass = 0;
+    };
+
+    /// CCSpriteBatchNode::sortAllChildren(). The engine sorts from scratch and then swaps quads into place. But most
+    /// of a node is still in order from the last frame, with new sprites at the end, and a sprite that is going to be
+    /// placed anew doesn't need its old quad.
+    void sort(cocos2d::CCSpriteBatchNode* node, int thread) {
+        Workspace& space = m_spaces[thread];
+        cocos2d::CCArray* const children = node->m_pChildren;
+        if (!node->m_bUseChildIndex || !children || !children->data) return node->sortAllChildren();
+        static_cast<cocos2d::CCNode*>(node)->updateChildIndexes();  // closes gaps
+
+        auto* const array = children->data;
+        int const count = static_cast<int>(array->num);
+        space.keyed.resize(count);
+        int inOrder = count;
+        std::uint64_t last = 0;
+        for (int i = 0; i < count; ++i) {
+            if (i + 8 < count) _mm_prefetch(reinterpret_cast<char const*>(array->arr[i + 8]), _MM_HINT_T0);
+            auto* const sprite = array->arr[i];
+            if (!sprite || !isPlain(static_cast<cocos2d::CCSprite*>(sprite), space)) return node->sortAllChildren();
+            std::uint64_t const key = static_cast<std::uint64_t>(at<std::uint32_t>(sprite, kZOrder) ^ 0x80000000u) << 32 | at<std::uint32_t>(sprite, kArrival);
+            // Two that are equal: which one comes first depends on every step of the engine's algorithm.
+            if (key == last && i > 0) return node->sortAllChildren();
+            if (key < last && inOrder == count) inOrder = i;
+            last = key;
+            space.keyed[i] = {key, sprite};
+        }
+        if (inOrder < count) {
+            auto const middle = space.keyed.begin() + inOrder;
+            std::sort(middle, space.keyed.end());
+            space.merged.resize(count);
+            std::merge(space.keyed.begin(), middle, middle, space.keyed.end(), space.merged.begin());
+            for (int i = 1; i < count; ++i) {
+                if (space.merged[i].key == space.merged[i - 1].key) return node->sortAllChildren();
+            }
+            space.keyed.swap(space.merged);
+        }
+        for (int i = 0; i < count; ++i) {
+            auto* const sprite = space.keyed[i].sprite;
+            array->arr[i] = sprite;
+            if (at<int>(sprite, kPlaceAmongChildren) != i) at<int>(sprite, kPlaceAmongChildren) = i;
+        }
+
+        space.placed.clear();
+        for (int i = 0; i < count; ++i) {
+            auto* const sprite = static_cast<cocos2d::CCSprite*>(array->arr[i]);
+            if (sprite->m_bReorderChildDirty) sprite->sortAllChildren();
+        }
+        for (int i = 0; i < count; ++i) place(static_cast<cocos2d::CCSprite*>(array->arr[i]), space.placed);
+        reorderAtlas(node, space);
+        node->m_bReorderChildDirty = false;
+        node->m_bManualSortAllChildrenDirty = false;
+    }
+
+    /// CCSpriteBatchNode::updateAtlasIndex(): children with a negative z order come before their parent.
+    static void place(cocos2d::CCSprite* sprite, std::vector<Placed>& placed) {
+        cocos2d::CCArray* const children = sprite->m_pChildren;
+        int const count = children && children->data ? static_cast<int>(children->data->num) : 0;
+        bool isPlaced = sprite->m_bDontDraw;
+        for (int i = 0; i < count; ++i) {
+            auto* const child = static_cast<cocos2d::CCSprite*>(children->data->arr[i]);
+            if (!child) break;
+            if (!isPlaced && at<int>(child, kZOrder) >= 0) {
+                placed.push_back({sprite, static_cast<int>(sprite->m_uAtlasIndex)});
+                isPlaced = true;
+            }
+            place(child, placed);
+        }
+        if (!isPlaced) placed.push_back({sprite, static_cast<int>(sprite->m_uAtlasIndex)});
+    }
+
+    static void reorderAtlas(cocos2d::CCSpriteBatchNode* node, Workspace& space) {
+        auto& placed = space.placed;
+        int const count = static_cast<int>(placed.size());
+        auto* const quads = node->m_pobTextureAtlas->m_pQuads;
+        auto** const descendants = node->m_pobDescendants->data->arr;
+        int first = 0;
+        while (first < count && placed[first].from == first) ++first;
+        if (first == count) return;
+        space.quads.resize(count);
+        for (int i = first; i < count; ++i) {
+            if (placed[i].from != i && !placed[i].sprite->m_bDirty) space.quads[i] = quads[placed[i].from];
+        }
+        for (int i = first; i < count; ++i) {
+            auto* const sprite = placed[i].sprite;
+            if (placed[i].from == i) continue;
+            if (!sprite->m_bDirty) quads[i] = space.quads[i];
+            sprite->m_uAtlasIndex = i;
+            descendants[i] = sprite;
+            at<int>(sprite, kPlaceInAtlas) = i;
+        }
+    }
+
+    // -- position -------------------------------------------------------------------------------
+
+    /// Sprites that follow each other are mostly of the same class.
+    bool isPlain(cocos2d::CCSprite* sprite, Workspace& space) const {
+        std::uintptr_t const table = at<std::uintptr_t>(sprite, 0);
+        if (table == space.plainClass) return true;
+        if (!m_isPlain(sprite)) return false;
+        space.plainClass = table;
+        return true;
+    }
+
+    /// CCAffineTransformConcat()
+    static cocos2d::CCAffineTransform combine(cocos2d::CCAffineTransform const& a, cocos2d::CCAffineTransform const& b) {
+        return {a.a * b.a + a.b * b.c, a.a * b.b + a.b * b.d, a.c * b.a + a.d * b.c, a.c * b.b + a.d * b.d,
+                a.tx * b.a + a.ty * b.c + b.tx, a.tx * b.b + a.ty * b.d + b.ty};
+    }
+
+    /// CCNode::nodeToParentTransform(), with the operations in the engine's order. Rare cases go to the engine.
+    static cocos2d::CCAffineTransform const& toParent(cocos2d::CCSprite* sprite, cocos2d::CCAffineTransform& other) {
+        auto& transform = sprite->m_sTransform;
+        float x = sprite->m_obPosition.x, y = sprite->m_obPosition.y;
+        if (!sprite->m_bTransformDirty) {
+            if (at<bool>(sprite, kIsMoved)) {
+                transform.tx = (x - at<float>(sprite, kPlacedX)) + transform.tx;
+                transform.ty = (y - at<float>(sprite, kPlacedY)) + transform.ty;
+                at<float>(sprite, kPlacedX) = x;
+                at<float>(sprite, kPlacedY) = y;
+                at<bool>(sprite, kIsMoved) = false;
+            }
+            return transform;
+        }
+        if (sprite->m_fSkewX != 0.0f || sprite->m_fSkewY != 0.0f || at<bool>(sprite, kHasExtraTransform)) {
+            other = sprite->nodeToParentTransform();
+            return other;
+        }
+        at<float>(sprite, kPlacedX) = x;
+        at<float>(sprite, kPlacedY) = y;
+        auto const& anchor = sprite->m_obAnchorPointInPoints;
+        if (sprite->m_bIgnoreAnchorPointForPosition) {
+            x = x + anchor.x;
+            y = y + anchor.y;
+        }
+        constexpr float kRadians = 0.01745329252f;
+        float cosX = 1.0f, sinX = 0.0f, cosY = 1.0f, sinY = 0.0f;
+        float const rotationX = sprite->m_fRotationX, rotationY = sprite->m_fRotationY;
+        if (rotationX != 0.0f || rotationY != 0.0f) {
+            float const angleX = -(rotationX * kRadians);
+            cosX = cosf(angleX);
+            sinX = sinf(angleX);
+            cosY = cosX;
+            sinY = sinX;
+            if (rotationX != rotationY) {
+                float const angleY = -(rotationY * kRadians);
+                cosY = cosf(angleY);
+                sinY = sinf(angleY);
+            }
+        }
+        float const scaleX = sprite->m_fScaleX, scaleY = sprite->m_fScaleY;
+        if (anchor.x != 0.0f || anchor.y != 0.0f) {
+            y = y + (-anchor.y * cosX * scaleY - anchor.x * sinY * scaleX);
+            x = x + (-anchor.x * cosY * scaleX - -anchor.y * sinX * scaleY);
+        }
+        transform.a = scaleX * cosY;
+        transform.b = scaleX * sinY;
+        transform.c = -sinX * scaleY;
+        transform.d = scaleY * cosX;
+        transform.tx = x;
+        transform.ty = y;
+        sprite->m_bTransformDirty = false;
+        at<bool>(sprite, kIsMoved) = false;
+        return transform;
+    }
+
     static cocos2d::ccVertex3F vertex(float x, float y, float z) { return {x, y, z}; }
 
     /// CCSprite::updateTransform(), apart from the two fields of the atlas that all sprites share.
     void transform(cocos2d::CCSprite* sprite, unsigned int& quadsEnd, bool& isDirty, int thread) {
-        if (!m_isPlain(sprite) || (sprite->m_bDirty && sprite->m_bUseVertexMod)) {
+        if (!isPlain(sprite, m_spaces[thread]) || (sprite->m_bDirty && sprite->m_bUseVertexMod)) {
             m_leftovers[thread].sprites.push_back(sprite);
             return;
         }
@@ -174,9 +367,9 @@ private:
                 sprite->m_bShouldBeHidden = true;
             } else {
                 sprite->m_bShouldBeHidden = false;
-                sprite->m_transformToBatch = isNested
-                    ? cocos2d::CCAffineTransformConcat(sprite->nodeToParentTransform(), parent->m_transformToBatch)
-                    : sprite->nodeToParentTransform();
+                cocos2d::CCAffineTransform other;
+                auto const& own = toParent(sprite, other);
+                sprite->m_transformToBatch = isNested ? combine(own, parent->m_transformToBatch) : own;
                 if (sprite->m_bDontDraw) {
                     // only its children are drawn
                 } else if (sprite->_realOpacity == 0) {
@@ -223,6 +416,7 @@ private:
     std::vector<std::atomic<bool>> m_isSorted;
     std::vector<cocos2d::CCSpriteBatchNode*> m_prepared;
     Leftovers m_leftovers[kMaxThreads + 1];
+    Workspace m_spaces[kMaxThreads + 1];
     alignas(64) std::atomic<int> m_nextSort{0};
     alignas(64) std::atomic<int> m_nextChunk{0};
     int m_sortCount = 0, m_added = 0;
