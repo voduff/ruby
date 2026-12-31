@@ -10,6 +10,7 @@
 
 #include "core/BatchPreparer.hpp"
 #include "core/ObjectPainter.hpp"
+#include "core/SectionCuller.hpp"
 #ifdef RUBY_VERIFY
 #include "core/Verifier.hpp"
 #endif
@@ -59,6 +60,20 @@ public:
         if (!m_isEnabled) return;
         check();
         if (m_canPaint) m_visibleLayer = layer;
+    }
+    /// Around preUpdateVisibility(), which finds out what is on screen.
+    template <class Original>
+    void cull(GJBaseGameLayer* layer, Original original) {
+        if (!m_visibleLayer || m_visibleLayer != layer || !ruby::SectionCuller::canCull(layer)) return original();
+#ifdef RUBY_VERIFY
+        // Copying all objects takes long. In between, this is what a normal build does.
+        if (++m_culledFrames % 8 == 0) return m_cullVerifier.run(layer, m_culler, m_pool, original);
+#endif
+        m_culler.before(layer);
+        original();
+        m_culler.after();
+        m_culler.look(m_pool);
+        m_culler.apply();
     }
     void beforeObjects() {
         if (!m_visibleLayer) return;
@@ -147,17 +162,22 @@ private:
         if (r.frames % 250 != 0) return;
         log::info("verify: {} frames, {} sprites, {} moved, {} nodes sorted | different: {} sprites, {} vertex arrays, {} orders, {} atlases | {} left to the engine, {} empty slots",
             r.frames, r.sprites, r.dirtySprites, r.sortedNodes, r.differentSprites, r.differentQuads, r.differentOrders, r.differentAtlases, m_preparer.stats().leftovers, r.emptySlots);
+        auto const& c = m_cullVerifier.result();
+        log::info("verify culling: {} frames, {} visible, {} of them linked, {} leaving | different: {} lists, {} marks, {} active, {} bounds", c.frames, c.visible, c.linked, c.leaving, c.lists, c.marks, c.active, c.bounds);
         auto const& p = m_paintVerifier.result();
         log::info("verify colours: {} frames, {} objects, {} painted by Ruby | different: {} objects, {} sprites, {} colours, {} vertices, {} keys",
             p.frames, p.objects, p.painted, p.differentObjects, p.differentSprites, p.differentColors, p.differentQuads, p.differentKeys);
     }
     ruby::Verifier m_verifier;
     ruby::PaintVerifier m_paintVerifier;
+    ruby::CullVerifier m_cullVerifier;
+    int m_culledFrames = 0;
 #endif
 
     ruby::ThreadPool m_pool;
     ruby::BatchPreparer m_preparer{&ruby::isPlainSprite};
     ruby::ObjectPainter m_painter{&ruby::isPlainObject};
+    ruby::SectionCuller m_culler;
     PlayLayer* m_visibleLayer = nullptr;
     std::unordered_map<CCSpriteBatchNode*, std::uint64_t> m_preparedIn;
     CCArray* m_batchNodes = nullptr;
@@ -215,6 +235,10 @@ class $modify(GJEffectManager) {
 };
 
 class $modify(GJBaseGameLayer) {
+    void preUpdateVisibility(float dt) {
+        Renderer::get().cull(this, [&] { GJBaseGameLayer::preUpdateVisibility(dt); });
+    }
+
     void updateEnterEffects(float dt) {
         Renderer::get().onObjectsDone();
         GJBaseGameLayer::updateEnterEffects(dt);

@@ -3,8 +3,10 @@
 // and once by the engine, and compares all bytes of all sprites, their order and their vertices.
 #include "BatchPreparer.hpp"
 #include "ObjectPainter.hpp"
+#include "SectionCuller.hpp"
 
 #include <cstring>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -223,6 +225,75 @@ private:
     std::vector<unsigned char> m_before, m_byRuby;
     int m_current = 0;
     bool m_isPending = false;
+    Result m_result;
+};
+
+/// Culling: Ruby only looks, everything it touched is put back, then the game does it all.
+class CullVerifier {
+public:
+    struct Result {
+        std::uint64_t frames = 0, visible = 0, linked = 0, leaving = 0, lists = 0, marks = 0, active = 0, bounds = 0;
+    };
+    Result const& result() const { return m_result; }
+
+    template <class Original>
+    void run(GJBaseGameLayer* layer, SectionCuller& culler, ThreadPool& pool, Original original) {
+        // Everything in the layer's own list of objects, on screen or not.
+        std::vector<GameObject*> objects;
+        for (unsigned int i = 0; i < layer->m_objects->count(); ++i) objects.push_back(static_cast<GameObject*>(layer->m_objects->objectAtIndex(i)));
+        auto const read = [&](std::vector<State>& states) {
+            states.resize(objects.size());
+            for (std::size_t i = 0; i < objects.size(); ++i) std::memcpy(&states[i], reinterpret_cast<char*>(objects[i]) + 0x300, sizeof(State));
+        };
+        std::vector<State> before, byRuby, byGame;
+        read(before);
+        std::vector<char> layerBefore(reinterpret_cast<char*>(layer), reinterpret_cast<char*>(layer) + kLayerPart);
+        culler.before(layer);
+        original();
+        culler.after();
+        culler.look(pool);
+        read(byRuby);
+        auto const visible = culler.visible(), linked = culler.linked();
+        auto leaving = culler.leaving();
+        for (GameObject* object : culler.leavingLinked()) {
+            if (object->m_isActivated) leaving.push_back(object);
+        }
+        m_result.linked += linked.size();
+        for (std::size_t i = 0; i < objects.size(); ++i) std::memcpy(reinterpret_cast<char*>(objects[i]) + 0x300, &before[i], sizeof(State));
+        for (auto field : {SectionCuller::kLeft, SectionCuller::kRight, SectionCuller::kBottom, SectionCuller::kTop}) at<int>(layer, field) = at<int>(layerBefore.data(), field);
+        at<bool>(layer, SectionCuller::kKeepObjects) = at<bool>(layerBefore.data(), SectionCuller::kKeepObjects);
+        original();
+        read(byGame);
+
+        ++m_result.frames;
+        m_result.visible += visible.size();
+        m_result.leaving += leaving.size();
+        auto const* list = at<gd::vector<GameObject*>>(layer, SectionCuller::kObjects).data();
+        m_result.lists += visible.size() != static_cast<std::size_t>(at<int>(layer, SectionCuller::kCount)) || !std::equal(visible.begin(), visible.end(), list);
+        auto const* links = at<gd::vector<GameObject*>>(layer, SectionCuller::kLastLinked).data();
+        m_result.lists += linked.size() != static_cast<std::size_t>(at<int>(layer, SectionCuller::kLastLinkedCount)) || !std::equal(linked.begin(), linked.end(), links);
+        std::set<GameObject*> const seen(visible.begin(), visible.end());
+        std::set<GameObject*> const left(leaving.begin(), leaving.end());
+        for (std::size_t i = 0; i < objects.size(); ++i) {
+            // What the interface's and the moved objects do comes later, and is the game's own function either way.
+            bool const isLate = objects[i]->m_isUIObject || (before[i].isActive() && !byGame[i].isActive() && !left.contains(objects[i]) && isOutOfReach(layer, objects[i]));
+            if (isLate) continue;
+            m_result.active += (before[i].isActive() && !byGame[i].isActive()) != left.contains(objects[i]);
+            m_result.marks += !seen.contains(objects[i]) && byRuby[i].bytes[0xee] != byGame[i].bytes[0xee];
+            m_result.bounds += std::memcmp(byRuby[i].bytes + 0x40, byGame[i].bytes + 0x40, 0x12) != 0;
+        }
+    }
+
+private:
+    static constexpr std::size_t kLayerPart = 0x3200;
+    struct State {
+        unsigned char bytes[0xf0];
+        bool isActive() const { return bytes[5]; }
+    };
+    static bool isOutOfReach(GJBaseGameLayer* layer, GameObject* object) {
+        int const x = object->m_outerSectionIndex, y = object->m_middleSectionIndex;
+        return x < at<int>(layer, SectionCuller::kLeft) || x > at<int>(layer, SectionCuller::kRight) || y < at<int>(layer, SectionCuller::kBottom) || y > at<int>(layer, SectionCuller::kTop);
+    }
     Result m_result;
 };
 

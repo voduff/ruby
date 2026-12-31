@@ -7,6 +7,7 @@
 //   RUBY_BENCH_DT=<seconds>    timestep of a frame, default 1/60
 //   RUBY_BENCH_CYCLE=1         restart every 150 frames, switch Ruby off and on, leave the level, play it again, and open it
 //                              in the editor
+//   RUBY_BENCH_PROFILE=1       sample where the main thread is, into samples.txt: frame, stage, module, offset
 #include <Geode/Geode.hpp>
 #include <Geode/modify/CCDirector.hpp>
 #include <Geode/modify/CCScheduler.hpp>
@@ -16,11 +17,13 @@
 #include <Geode/modify/GJBaseGameLayer.hpp>
 #include <Geode/modify/MenuLayer.hpp>
 #include <Geode/modify/PlayLayer.hpp>
+#include <atomic>
 #include <chrono>
 #include <cstdio>
 #include <fstream>
 #include <set>
 #include <sstream>
+#include <thread>
 
 using namespace geode::prelude;
 
@@ -42,13 +45,16 @@ struct Bench {
     std::chrono::steady_clock::time_point last;
 } g;
 
+volatile int g_stage = -1;
+
 double ms(std::chrono::steady_clock::duration d) { return std::chrono::duration<double, std::milli>(d).count(); }
 
 struct StageTimer {
     Stage stage;
+    int outer = g_stage;
     std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
-    explicit StageTimer(Stage s) : stage(s) {}
-    ~StageTimer() { if (g.playing) g.t[stage] += ms(std::chrono::steady_clock::now() - start); }
+    explicit StageTimer(Stage s) : stage(s) { g_stage = s; }
+    ~StageTimer() { g_stage = outer; if (g.playing) g.t[stage] += ms(std::chrono::steady_clock::now() - start); }
 };
 
 std::string env(char const* name, std::string fallback = "") {
@@ -61,6 +67,46 @@ uint64_t fnv(void const* data, size_t size, uint64_t h) {
     auto* p = static_cast<uint64_t const*>(data);
     for (size_t i = 0; i < size / 8; ++i) h = (h ^ p[i]) * 0x100000001b3ull, h ^= h >> 29;
     return h;
+}
+
+struct Sample {
+    int frame, stage;
+    std::uintptr_t address;
+};
+std::vector<Sample> g_samples;
+std::atomic<bool> g_isSampling{false};
+
+void sampleMainThread(DWORD id) {
+    HANDLE thread = OpenThread(THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT, FALSE, id);
+    g_samples.reserve(2000000);
+    g_isSampling = true;
+    while (g_isSampling) {
+        if (g.playing && SuspendThread(thread) != DWORD(-1)) {
+            CONTEXT context{};
+            context.ContextFlags = CONTEXT_CONTROL;
+            bool const ok = GetThreadContext(thread, &context);
+            Sample const sample{g.frame, g_stage, context.Rip};
+            ResumeThread(thread);
+            if (ok) g_samples.push_back(sample);
+        }
+        auto const until = std::chrono::steady_clock::now() + std::chrono::microseconds(150);
+        while (std::chrono::steady_clock::now() < until) YieldProcessor();
+    }
+    g_isSampling = true;
+}
+
+void writeSamples() {
+    g_isSampling = false;
+    while (!g_isSampling) Sleep(1);
+    std::ofstream f(g.out + "/samples.txt");
+    for (auto const& s : g_samples) {
+        HMODULE module = nullptr;
+        char name[MAX_PATH] = "?";
+        GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, reinterpret_cast<LPCSTR>(s.address), &module);
+        if (module) GetModuleFileNameA(module, name, sizeof name);
+        std::string file = name;
+        f << s.frame << " " << s.stage << " " << file.substr(file.find_last_of("\\/") + 1) << " " << std::hex << s.address - reinterpret_cast<std::uintptr_t>(module) << std::dec << "\n";
+    }
 }
 
 void screenshot(int frame) {
@@ -77,6 +123,7 @@ void screenshot(int frame) {
 void finish() {
     g.done = true;
     g.playing = false;
+    if (g_isSampling) writeSamples();
     std::ofstream f(g.out + "/times.csv");
     for (auto* n : kStageNames) f << n << ",";
     f << "quads\n";
@@ -184,6 +231,7 @@ class $modify(PlayLayer) {
         // As fast as it can.
         CCApplication::get()->toggleVerticalSync(false);
         CCDirector::get()->setAnimationInterval(1.0 / 20000.0);
+        if (env("RUBY_BENCH_PROFILE") == "1") std::thread(sampleMainThread, GetCurrentThreadId()).detach();
         g.playing = true;
         g.last = std::chrono::steady_clock::now();
         log::info("bench playing: {} objects", m_objects->count());
