@@ -10,11 +10,11 @@ cd "$(dirname "$(readlink -f "$0")")"
 export GEODE_SDK="${GEODE_SDK:-$HOME/.local/share/geode-sdk}"
 export CPM_SOURCE_CACHE="${CPM_SOURCE_CACHE:-$HOME/.cache/cpm}"
 export GEODE_BINDINGS_REPO_PATH="${GEODE_BINDINGS_REPO_PATH:-$HOME/.cache/geode-bindings}"
-CROSS="$HOME/.local/share/Geode/cross-tools"
+CROSS="${CROSS_TOOLS:-$HOME/.local/share/Geode/cross-tools}"
 LLVM_BIN="${LLVM_BIN:-$HOME/.local/opt/llvm21/usr/lib/llvm-21/bin}"
 export PATH="$LLVM_BIN:$PATH"
-# No cmake/ninja installed? Use the unpacked copies that came with ~/dcode/gd.
-DEPS="$HOME/dcode/gd/.deps/usr"
+# No cmake/ninja installed? DEPS can point to an unpacked copy of them.
+DEPS="${DEPS:-$HOME/dcode/gd/.deps/usr}"
 if ! command -v cmake >/dev/null && [ -x "$DEPS/bin/cmake" ]; then
   export PATH="$DEPS/bin:$PATH" LD_LIBRARY_PATH="$DEPS/lib/x86_64-linux-gnu${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 fi

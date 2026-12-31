@@ -1,0 +1,22 @@
+<!doctype html><meta charset="utf-8"><title>Ruby benchmark</title>
+<style>
+:root{--bg:#fff;--ink:#191919;--ink2:#666;--grid:#e6e6e6;--base:#bdbdbd;--rest:#b4b4b4;--ruby:#d81e48}
+:root.dark{--bg:#0d1117;--ink:#efefef;--ink2:#9c9c9c;--grid:#262b33;--base:#4a505a;--rest:#6b717b;--ruby:#f0456b}
+*{box-sizing:border-box}body{margin:0;width:880px;height:430px;background:var(--bg);color:var(--ink);font:15px/1.3 "Ubuntu Sans",Ubuntu,system-ui,sans-serif;padding:20px 28px}
+h1{font-size:19px;margin:0 0 2px;font-weight:650}p{margin:0;color:var(--ink2);font-size:13.5px}
+.key{display:flex;gap:18px;margin:10px 0 0;font-size:13.5px;color:var(--ink2)}.key i{display:inline-block;width:12px;height:12px;border-radius:3px;margin-right:6px;vertical-align:-1px}
+svg{display:block;margin-top:6px;overflow:visible}text{fill:var(--ink)}.s{fill:var(--ink2);font-size:12.5px}.v{font-size:13px;font-variant-numeric:tabular-nums}
+</style>
+<h1>Frames per second over a whole run</h1><p>1920×1080, no frame limit, median of three runs each. Ryzen 9 7950X3D, RTX 5080, Proton.</p>
+<div class="key"><span><i style="background:var(--rest)"></i>Vanilla</span><span><i style="background:var(--ruby)"></i>Ruby</span></div>
+<svg width="824" height="310" id="c"></svg>
+<script>
+if(location.search==='?dark')document.documentElement.classList.add('dark')
+const rows=[['Thinking Space II','240 Hz timestep',555,1807],['Thinking Space II','60 Hz timestep',566,1445],['Amethyst','240 Hz timestep',1158,2443],['Flamewall','240 Hz timestep',2214,4018],['Through the Decay','240 Hz, little on screen',3338,3146]]
+const x0=190,x1=730,max=4200,X=v=>x0+(x1-x0)*v/max,h=16,step=55;let o=''
+for(const t of [0,1000,2000,3000,4000])o+=`<line x1="${X(t)}" x2="${X(t)}" y1="4" y2="282" stroke="var(--${t?'grid':'base'})"/><text class="s" x="${X(t)}" y="300" text-anchor="middle">${t.toLocaleString('en')}</text>`
+o+=`<text class="s" x="824" y="300" text-anchor="end">Ruby vs vanilla</text>`
+const bar=(y,v,c)=>{const e=X(v);return `<path d="M${x0} ${y}H${e-4}a4 4 0 0 1 4 4v${h-8}a4 4 0 0 1-4 4H${x0}z" fill="var(--${c})"/><text class="v" x="${e+7}" y="${y+12.5}">${v.toLocaleString('en')}</text>`}
+rows.forEach(([n,s,a,b],i)=>{const y=12+i*step;o+=`<text x="0" y="${y+13}" font-weight="600">${n}</text><text class="s" x="0" y="${y+30}">${s}</text>`+bar(y,a,'rest')+bar(y+h+2,b,'ruby')+`<text x="824" y="${y+23}" text-anchor="end" font-size="20" font-weight="650">${(b/a).toFixed(b>a?1:2)}×</text>`})
+c.innerHTML=o
+</script>
