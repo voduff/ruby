@@ -200,7 +200,7 @@ private:
 
     // -- order ----------------------------------------------------------------------------------
 
-    /// Fields of the engine's objects without a public name, in libcocos2d.dll 2.2081.
+    /// Fields of the engine's objects without a public name.
     enum Field : std::size_t {
         kPlaceAmongChildren = 0x24, kPlaceInAtlas = 0x28, kZOrder = 0x2c, kArrival = 0x30, kIsMoved = 0x112, kHasExtraTransform = 0x11d,
         kPlacedX = 0x114, kPlacedY = 0x118,

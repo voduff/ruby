@@ -212,7 +212,17 @@ GJGameLevel* makeLevel() {
     return level;
 }
 
-void startLevel() { CCDirector::get()->replaceScene(PlayLayer::scene(makeLevel(), false, false)); }
+void startLevel() {
+#if GEODE_COMP_GD_VERSION == 22081
+    auto* const scene = PlayLayer::scene(makeLevel(), false, false);
+#elif GEODE_COMP_GD_VERSION == 22090
+    // The bindings don't have its address.
+    auto* const scene = reinterpret_cast<CCScene* (*)(GJGameLevel*, bool)>(base::get() + 0x4fffb0)(makeLevel(), false);
+#else
+    auto* const scene = PlayLayer::scene(makeLevel(), false);
+#endif
+    CCDirector::get()->replaceScene(scene);
+}
 
 void cycle(int frame) {
     auto* director = CCDirector::get();
@@ -319,10 +329,12 @@ class $modify(GJBaseGameLayer) {
         StageTimer t(kUpdate);
         GJBaseGameLayer::update(dt);
     }
+#if GEODE_COMP_GD_VERSION != 22090  // the bindings don't have its address
     void preUpdateVisibility(float dt) {
         StageTimer t(kPreVisibility);
         GJBaseGameLayer::preUpdateVisibility(dt);
     }
+#endif
     void visit() {
         if (g.playing && g.hash) {
             for (unsigned int n = 0; n < m_batchNodes->count(); ++n) {

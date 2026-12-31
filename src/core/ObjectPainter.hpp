@@ -13,6 +13,7 @@
 // one object and its sprites. (The atlas of a batch node is shared, see patchUpdateQuad() in EngineCheck.cpp.)
 #include <Geode/Geode.hpp>
 
+#include "../GameVersion.hpp"
 #include "ThreadPool.hpp"
 
 #include <algorithm>
@@ -36,7 +37,6 @@ RUBY_AT(GameObject, m_hasAnimatedChild, 0x37f);
 RUBY_AT(GameObject, m_colorSprite, 0x380);
 RUBY_AT(GameObject, m_usesAudioScale, 0x3d0);
 RUBY_AT(GameObject, m_hasNoAudioScale, 0x3d1);
-RUBY_AT(GameObject, m_unk3ee, 0x3ee);
 RUBY_AT(GameObject, m_enterType, 0x3f8);
 RUBY_AT(GameObject, m_exitType, 0x3fa);
 RUBY_AT(GameObject, m_enterChannel, 0x3fc);
@@ -58,15 +58,27 @@ RUBY_AT(GameObject, m_mainActionSprite, 0x4f8);
 RUBY_AT(GameObject, m_detailActionSprite, 0x500);
 RUBY_AT(GameObject, m_mainColorKeyIndex, 0x530);
 RUBY_AT(GameObject, m_detailColorKeyIndex, 0x534);
-RUBY_AT(GJBaseGameLayer, m_resetActiveObjects, 0x3224);
-RUBY_AT(GJBaseGameLayer, m_cameraWidth, 0x325c);
-RUBY_AT(GJBaseGameLayer, m_halfCameraWidth, 0x3268);
-RUBY_AT(GJBaseGameLayer, m_activeObjects, 0x3280);
-RUBY_AT(GJBaseGameLayer, m_activeObjectsCount, 0x3298);
-RUBY_AT(PlayLayer, m_blendingColors, 0x3930);
-RUBY_AT(PlayLayer, m_keyColors, 0x3a18);
-RUBY_AT(PlayLayer, m_keyOpacities, 0x3a30);
-RUBY_AT(PlayLayer, m_keyPulses, 0x3a48);
+RUBY_AT(GJBaseGameLayer, m_gameState, 0x1a8);
+RUBY_AT(GJBaseGameLayer, m_effectManager, kEffectManager);
+RUBY_AT(GJBaseGameLayer, m_visibilityGroups, kGroups);
+RUBY_AT(GJBaseGameLayer, m_batchNodes, kBatchNodes);
+RUBY_AT(GJBaseGameLayer, m_loadingProgress, kLoadingProgress);
+RUBY_AT(GJBaseGameLayer, m_flashNode, kFlashNode);
+RUBY_AT(GJBaseGameLayer, m_resetActiveObjects, kResetsObjects);
+RUBY_AT(GJBaseGameLayer, m_cameraWidth, kCameraWidth);
+RUBY_AT(GJBaseGameLayer, m_halfCameraWidth, kHalfCameraWidth);
+RUBY_AT(GJBaseGameLayer, m_activeObjects, kObjects);
+RUBY_AT(GJBaseGameLayer, m_activeObjectsCount, kCount);
+RUBY_AT(GJGameState, m_cameraPosition, 0x268);
+RUBY_AT(GJGameState, m_levelFlipProgress, 0x274);
+RUBY_AT(GJGameState, m_enterChannelMap, 0x480);
+RUBY_AT(GJGameState, m_exitChannelMap, 0x498);
+RUBY_AT(GJEffectManager, m_pulseEffectMap, 0x170);
+RUBY_AT(GJEffectManager, m_colorActionSpriteVector, 0x2f8);
+RUBY_AT(PlayLayer, m_blendingColors, kBlendingColors);
+RUBY_AT(PlayLayer, m_keyColors, kKeyColors);
+RUBY_AT(PlayLayer, m_keyOpacities, kKeyOpacities);
+RUBY_AT(PlayLayer, m_keyPulses, kKeyPulses);
 #undef RUBY_AT
 #pragma clang diagnostic pop
 
@@ -160,13 +172,13 @@ private:
     static constexpr int kNone = -1, kDefault = -2, kInstant = -14, kCustom = -15;
     static constexpr float kFadeWidth = 70.0f;
 
-    /// Fields of EnhancedGameObject and the layer, in GeometryDash.exe 2.2081.
+    /// Fields of EnhancedGameObject.
     enum Field : std::size_t {
-        kTotalTime = 0x3c8, kSyncedSlot = 0x690, kStartTime = 0x558, kPause = 0x55c, kPauseStart = 0x560, kPauseTotal = 0x564, kHasPauses = 0x570,
+        kStartTime = 0x558, kPause = 0x55c, kPauseStart = 0x560, kPauseTotal = 0x564, kHasPauses = 0x570,
         kIsSpecial = 0x572, kFrameTime = 0x574, kFrames = 0x578, kSpeed = 0x594, kUsesSpeed = 0x598, kNeedsTrigger = 0x599,
         kSingleFrame = 0x59c, kIsOffset = 0x5a0, kIsTriggered = 0x5a1, kFrame = 0x5a8,
     };
-    static constexpr std::uintptr_t kUpdateSyncedAnimation = 0x1a7db0;
+    static constexpr std::size_t kSyncedSlot = 0x690 + kAddedSlots;  // of updateSyncedAnimation() in the virtual table
 
     template <class Type>
     static Type const& at(void const* object, std::size_t offset) { return *reinterpret_cast<Type const*>(static_cast<char const*>(object) + offset); }
@@ -174,7 +186,7 @@ private:
     /// Whether EnhancedGameObject::updateSyncedAnimation() is going to return without having changed anything. At high
     /// frame rates it mostly does, as an animation shows the same picture for several frames.
     bool keepsPicture(GameObject* object) const {
-        if (at<std::uintptr_t>(at<void*>(object, 0), kSyncedSlot) != geode::base::get() + kUpdateSyncedAnimation) return false;
+        if (at<std::uintptr_t>(at<void*>(object, 0), kSyncedSlot) != geode::base::get() + address::kUpdateSyncedAnimation) return false;
         bool const needsTrigger = at<bool>(object, kNeedsTrigger), hasPauses = at<bool>(object, kHasPauses);
         float const start = at<float>(object, kStartTime);
         if (needsTrigger && !at<bool>(object, kIsTriggered)) return true;
@@ -357,7 +369,7 @@ private:
                 object->m_detailColor->m_opacity = opacityOf(object, false);
             }
         }
-        object->m_unk3ee = false;  // "deactivate"; all that activateObject() does with an active object
+        shouldDeactivate(object) = false;  // "deactivate"; all that activateObject() does with an active object
         if (object->getHasRotateAction()) static_cast<EnhancedGameObject*>(object)->updateRotateAction(m_deltaTime);
         object->setOpacity(opacity);
 

@@ -1,6 +1,7 @@
 // Ruby: prepares the sprites of a level on several threads. See core/BatchPreparer.hpp for what is shared out and why
 // the picture stays the same.
 #include "EngineCheck.hpp"
+#include "GameVersion.hpp"
 
 #include <Geode/Geode.hpp>
 #include <Geode/modify/CCEGLView.hpp>
@@ -260,9 +261,42 @@ private:
     bool m_isEnabled = true, m_isChecked = false, m_isUsable = false, m_canPaint = false, m_canSwapAside = false;
 };
 
+/// In another version of the game, the functions are elsewhere, and a hook would destroy something.
+void keepOutOfWrongGame(auto& modify) {
+    if (ruby::isRightGame()) return;
+    for (auto& [name, hook] : modify.m_hooks) hook->setAutoEnable(false);
+}
+
+#if GEODE_COMP_GD_VERSION == 22090
+// The two hooks at the end of this file that need an address which the bindings for 2.209 don't have. Geode finds its way
+// from the original address to the game's function.
+template <std::uintptr_t Address>
+void callGame(GJBaseGameLayer* layer, float dt) { reinterpret_cast<void (*)(GJBaseGameLayer*, float)>(base::get() + Address)(layer, dt); }
+
+void preUpdateVisibility(GJBaseGameLayer* layer, float dt) {
+    Renderer::get().cull(layer, [&] { callGame<ruby::address::kPreUpdateVisibility>(layer, dt); });
+}
+void updateEnterEffects(GJBaseGameLayer* layer, float dt) {
+    Renderer::get().onObjectsDone();
+    callGame<ruby::address::kUpdateEnterEffects>(layer, dt);
+}
+
+void placeMissingHooks() {
+    auto const place = [](std::uintptr_t address, auto function, char const* name) {
+        if (auto result = Mod::get()->hook(reinterpret_cast<void*>(base::get() + address), function, name); !result) log::error("could not hook {}: {}", name, result.unwrapErr());
+    };
+    place(ruby::address::kPreUpdateVisibility, &preUpdateVisibility, "GJBaseGameLayer::preUpdateVisibility");
+    place(ruby::address::kUpdateEnterEffects, &updateEnterEffects, "GJBaseGameLayer::updateEnterEffects");
+}
+#endif
+
 }  // namespace
 
 $on_mod(Loaded) {
+    if (!ruby::isRightGame()) return log::error("this is not Ruby for this version of the game, so it does nothing");
+#if GEODE_COMP_GD_VERSION == 22090
+    placeMissingHooks();
+#endif
     auto& renderer = Renderer::get();
     renderer.setEnabled(Mod::get()->getSettingValue<bool>("enabled"));
     renderer.setThreads(static_cast<int>(Mod::get()->getSettingValue<int64_t>("threads")));
@@ -271,6 +305,8 @@ $on_mod(Loaded) {
 }
 
 class $modify(GJBaseGameLayer) {
+    static void onModify(auto& self) { keepOutOfWrongGame(self); }
+
     void update(float dt) {
         Renderer::get().beginFrame();
         GJBaseGameLayer::update(dt);
@@ -288,6 +324,8 @@ class $modify(GJBaseGameLayer) {
 };
 
 class $modify(PlayLayer) {
+    static void onModify(auto& self) { keepOutOfWrongGame(self); }
+
     void updateVisibility(float dt) {
         auto& renderer = Renderer::get();
         renderer.beginVisibility(this, dt);
@@ -306,13 +344,18 @@ class $modify(PlayLayer) {
 // What updateVisibility() calls on its way: calculateLightBGColor() when it has collected the objects on screen and mixed
 // the colours, and updateEnterEffects() right after its loop over all these objects.
 class $modify(GJEffectManager) {
+    static void onModify(auto& self) { keepOutOfWrongGame(self); }
+
     void calculateLightBGColor(ccColor3B color) {
         GJEffectManager::calculateLightBGColor(color);
         Renderer::get().beforeObjects();
     }
 };
 
+#if GEODE_COMP_GD_VERSION != 22090
 class $modify(GJBaseGameLayer) {
+    static void onModify(auto& self) { keepOutOfWrongGame(self); }
+
     void preUpdateVisibility(float dt) {
         Renderer::get().cull(this, [&] { GJBaseGameLayer::preUpdateVisibility(dt); });
     }
@@ -322,9 +365,11 @@ class $modify(GJBaseGameLayer) {
         GJBaseGameLayer::updateEnterEffects(dt);
     }
 };
+#endif
 
 class $modify(CCSpriteBatchNode) {
     static void onModify(auto& self) {
+        keepOutOfWrongGame(self);
         // Right around the engine's own function, so that hooks of other mods see everything as usual.
         (void)self.setHookPriority("cocos2d::CCSpriteBatchNode::draw", Priority::VeryLate);
     }
@@ -347,6 +392,7 @@ class $modify(CCSpriteBatchNode) {
 
 class $modify(CCEGLView) {
     static void onModify(auto& self) {
+        keepOutOfWrongGame(self);
         // The last one, when all that other mods draw on top is there.
         (void)self.setHookPriority("cocos2d::CCEGLView::swapBuffers", Priority::VeryLate);
     }
@@ -374,6 +420,7 @@ class $modify(CCEGLView) {
 // The director updates everything first, and only then clears the screen and draws.
 class $modify(CCScheduler) {
     static void onModify(auto& self) {
+        keepOutOfWrongGame(self);
         (void)self.setHookPriority("cocos2d::CCScheduler::update", Priority::VeryLate);
     }
 

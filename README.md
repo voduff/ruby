@@ -6,7 +6,15 @@
 
 *Amethyst at the same frame. Particles are random in both.*
 
-For Geometry Dash **2.2081** on Windows or through Proton, with **Geode 5.10.1** or a later version 5. Other versions of the game are not supported.
+For Geometry Dash on Windows or through Proton. Each version of the game has its own download:
+
+| Geometry Dash | Geode | File |
+|---|---|---|
+| 2.2091 | 6.1.0 or a later version 6 | `voduff.ruby-2.2091.geode` |
+| 2.209 | 5.11.2 | `voduff.ruby-2.209.geode` |
+| 2.2081 | 5.10.1 or a later version 5 | `voduff.ruby-2.2081.geode` |
+
+Geode never fully supported 2.209. It runs there in what it calls forward compatibility mode, without its menu in the game, so Ruby's settings can't be changed there.
 
 ## Speed
 
@@ -37,7 +45,7 @@ On CPUs with two chips, like the 7950X3D, some of the gain comes from Ruby keepi
 
 ## Install
 
-Download `voduff.ruby.geode` from the [latest release](https://github.com/voduff/ruby/releases/latest) and put it into `geode/mods` in the game's folder. You can also [build it](#build) yourself.
+Download the file for your version of the game from the [latest release](https://github.com/voduff/ruby/releases/latest) and put it into `geode/mods` in the game's folder. Take out any older Ruby file first. With the wrong file, Ruby does nothing. You can also [build it](#build) yourself.
 
 | Setting | What it does |
 |---|---|
@@ -74,23 +82,26 @@ A test build runs each frame through Ruby and through the game's own code, then 
 
 On Linux, for the Windows version of the game. You need:
 
-- CMake, Ninja, and LLVM with `clang`, `lld-link` and `llvm-rc`
-- the [Geode CLI](https://docs.geode-sdk.org/getting-started/geode-cli) and Geode SDK 5.10.1
-- a checkout of [geode-sdk/bindings](https://github.com/geode-sdk/bindings) that has 2.2081
+- CMake, Ninja, and LLVM with `clang`, `lld-link`, `llvm-lib` and `llvm-rc`
+- the [Geode CLI](https://docs.geode-sdk.org/getting-started/geode-cli), version 4 for Geode 6
+- the Geode SDK for your version of the game, with its binaries: 5.10.1 for 2.2081, 5.11.2 for 2.209, 6.1.0 for 2.2091
+- a checkout of [geode-sdk/bindings](https://github.com/geode-sdk/bindings). `a5dce6f` works for 2.209 and 2.2091, `3e65294` for 2.2081
 - [clang-msvc-sdk](https://github.com/geode-sdk/clang-msvc-sdk) and the Windows SDK, unpacked with [xwin](https://github.com/Jake-Shadle/xwin)
 
 ```bash
-./build.sh
+./build.sh --gd 2.2091
 ```
 
-The script looks for these in the places below. Set the variables if yours are elsewhere.
+The result is `build/2.2091/voduff.ruby.geode`. The script looks for these in the places below. Set the variables if yours are elsewhere.
 
-| Variable | Default |
-|---|---|
-| `GEODE_SDK` | `~/.local/share/geode-sdk` |
-| `GEODE_BINDINGS_REPO_PATH` | `~/.cache/geode-bindings` |
-| `LLVM_BIN` | `~/.local/opt/llvm21/usr/lib/llvm-21/bin` |
-| `CROSS_TOOLS` | `~/.local/share/Geode/cross-tools`, with `clang-msvc-sdk` and `splat` inside |
+| Variable | Default for 2.2081 | 2.209 | 2.2091 |
+|---|---|---|---|
+| `GEODE_SDK` | `~/.local/share/geode-sdk` | `~/.local/share/geode-sdk-5.11` | `~/.local/share/geode-sdk-6` |
+| `GEODE_BINDINGS_REPO_PATH` | `~/.cache/geode-bindings` | `~/.cache/geode-bindings-new` | `~/.cache/geode-bindings-new` |
+| `LLVM_BIN` | `~/.local/opt/llvm21/usr/lib/llvm-21/bin` | same | same |
+| `CROSS_TOOLS` | `~/.local/share/Geode/cross-tools`, with `clang-msvc-sdk` and `splat` inside | same | same |
+
+The SDK and the bindings don't work for 2.209 as they are. [prepare-2.209.sh](cmake/prepare-2.209.sh) makes repaired copies of them in `build`.
 
 `./build.sh --install` also copies the mod into the game, if Steam has it in its default folder.
 

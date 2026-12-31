@@ -1,5 +1,7 @@
 #include "EngineCheck.hpp"
 
+#include "GameVersion.hpp"
+
 #include <array>
 #include <atomic>
 #include <cstdint>
@@ -11,17 +13,17 @@ namespace ruby {
 
 namespace {
 
-// Slots of CCSprite's virtual table in libcocos2d.dll 2.2081, in bytes.
+// Slots of CCSprite's virtual table in libcocos2d.dll, in bytes.
 struct VirtualFunction {
     std::size_t slot;
     char const* symbol;
 };
 constexpr VirtualFunction kSpriteFunctions[] = {
-    {0x240, "?sortAllChildren@CCSprite@cocos2d@@UEAAXXZ"},
-    {0x300, "?updateTransform@CCSprite@cocos2d@@UEAAXXZ"},
-    {0x308, "?nodeToParentTransform@CCNode@cocos2d@@UEAA?BUCCAffineTransform@2@XZ"},
-    {0x400, "?isDirty@CCSprite@cocos2d@@UEAA_NXZ"},
-    {0x408, "?setDirty@CCSprite@cocos2d@@UEAAX_N@Z"},
+    {0x240 + kAddedSlots, "?sortAllChildren@CCSprite@cocos2d@@UEAAXXZ"},
+    {0x300 + kAddedSlots, "?updateTransform@CCSprite@cocos2d@@UEAAXXZ"},
+    {0x308 + kAddedSlots, "?nodeToParentTransform@CCNode@cocos2d@@UEAA?BUCCAffineTransform@2@XZ"},
+    {0x400 + kAddedSlots, "?isDirty@CCSprite@cocos2d@@UEAA_NXZ"},
+    {0x408 + kAddedSlots, "?setDirty@CCSprite@cocos2d@@UEAAX_N@Z"},
 };
 
 // More functions that run on the threads, without going through a virtual table.
@@ -75,33 +77,20 @@ bool isHooked(std::uint8_t const* code, char const* module = "libcocos2d.dll") {
     return true;
 }
 
-// Slots of GameObject's virtual table (GeometryDash.exe 2.2081, at kGameObjectTable) that painting an object goes through.
-constexpr std::uintptr_t kGameObjectTable = 0x5563b0;
-constexpr std::size_t kGameObjectSlots[] = {0xb8, 0xc8, 0x1d0, 0x3a0, 0x3a8, 0x4a8, 0x4f8, 0x500, 0x530, 0x538, 0x588, 0x590, 0x5c8, 0x5d0, 0x5d8, 0x5e0};
+// Slots of GameObject's virtual table that painting an object goes through.
+constexpr std::size_t kGameObjectSlots[] = {
+    0xb8, 0xc8, 0x1d0 + kAddedSlots, 0x3a0 + kAddedSlots, 0x3a8 + kAddedSlots, 0x4a8 + kAddedSlots, 0x4f8 + kAddedSlots, 0x500 + kAddedSlots,
+    0x530 + kAddedSlots, 0x538 + kAddedSlots, 0x588 + kAddedSlots, 0x590 + kAddedSlots, 0x5c8 + kAddedSlots, 0x5d0 + kAddedSlots,
+    0x5d8 + kAddedSlots, 0x5e0 + kAddedSlots,
+};
 constexpr std::size_t kColorTable = 0x140, kSetOpacitySlot = 0x28;  // the second table, of CCRGBAProtocol
-constexpr std::uintptr_t kSetOpacity = 0x198800;
 
 constexpr std::uintptr_t kGameFunctions[] = {
-    0x1a1f90,  // GameObject::colorForMode
-    0x1a20c0,  // GameObject::getActiveColorForMode
-    0x19ccb0,  // GameObject::groupOpacityMod
-    0x1a1f70,  // GameObject::updateMainColor
-    0x1a1f80,  // GameObject::updateSecondaryColor
-    0x1a0a80,  // GameObject::setObjectColor
-    0x1a0c60,  // GameObject::setChildColor
-    0x1a0d70,  // GameObject::setGlowColor
-    0x1a0dc0,  // setChildColor of its sprites
-    0x198800,  // GameObject::setOpacity
-    0x198aa0,  // GameObject::setGlowOpacity
-    0x197b60,  // GameObject::setPosition
-    0x198510,  // GameObject::setRScaleX
-    0x198550,  // GameObject::setRScaleY
-    0x1a7310,  // EnhancedGameObject::updateRotateAction
-    0x1a7db0,  // EnhancedGameObject::updateSyncedAnimation
-    0x261b10,  // GJEffectManager::colorForGroupID
-    0x261760,  // GJEffectManager::colorForPulseEffect
-    0x260b80,  // GJEffectManager::opacityModForGroup
-    0x0652c0,  // GameToolbox::transformColor
+    address::kColorForMode, address::kGetActiveColorForMode, address::kGroupOpacityMod, address::kUpdateMainColor,
+    address::kUpdateSecondaryColor, address::kSetObjectColor, address::kSetChildColor, address::kSetGlowColor,
+    address::kSetColorOfChildren, address::kSetOpacity, address::kSetGlowOpacity, address::kSetPosition, address::kSetRScaleX,
+    address::kSetRScaleY, address::kUpdateRotateAction, address::kUpdateSyncedAnimation, address::kColorForGroupID,
+    address::kColorForPulseEffect, address::kOpacityModForGroup, address::kTransformColor,
 };
 constexpr char const* kPaintFunctions[] = {
     "?setOpacity@CCSprite@cocos2d@@UEAAXE@Z",
@@ -179,14 +168,14 @@ bool isPlainSprite(CCSprite* sprite) {
 bool isPlainObject(GameObject* object) {
     static KnownClasses known{};
     return lookUpClass(known, object, [object](std::uintptr_t table) {
-        std::uintptr_t const expected = base::get() + kGameObjectTable;
+        std::uintptr_t const expected = base::get() + address::kGameObjectTable;
         for (std::size_t slot : kGameObjectSlots) {
             if (std::memcmp(reinterpret_cast<void const*>(table + slot), reinterpret_cast<void const*>(expected + slot), sizeof(void*)) != 0) return false;
         }
         std::uintptr_t colorTable, setOpacity;
         std::memcpy(&colorTable, reinterpret_cast<char const*>(object) + kColorTable, sizeof colorTable);
         std::memcpy(&setOpacity, reinterpret_cast<void const*>(colorTable + kSetOpacitySlot), sizeof setOpacity);
-        return setOpacity == base::get() + kSetOpacity;
+        return setOpacity == base::get() + address::kSetOpacity;
     });
 }
 
@@ -208,7 +197,6 @@ bool isGameUntouched() {
 }
 
 bool patchUpdateQuad() {
-    static constexpr std::uint8_t kOriginal[] = {0x45, 0x8d, 0x48, 0x01, 0x41, 0x8b, 0xc0, 0x44, 0x3b, 0x49, 0x4c, 0x44, 0x0f, 0x46, 0x49, 0x4c};
     // lea r9d, [r8+1]; if (r9d > totalQuads) totalQuads = r9d; copy the 96 bytes; if (!dirty) dirty = true; ret
     static constexpr std::uint8_t kPatched[] = {
         0x45, 0x8d, 0x48, 0x01, 0x44, 0x3b, 0x49, 0x4c, 0x76, 0x04, 0x44, 0x89, 0x49, 0x4c, 0x44, 0x89,
@@ -218,9 +206,9 @@ bool patchUpdateQuad() {
         0x42, 0x40, 0x0f, 0x10, 0x4a, 0x50, 0x0f, 0x11, 0x40, 0x40, 0x0f, 0x11, 0x48, 0x50, 0x80, 0x79,
         0x48, 0x00, 0x75, 0x04, 0xc6, 0x41, 0x48, 0x01, 0xc3,
     };
-    static_assert(sizeof kPatched <= 95);  // the size of the original; another function follows
+    static_assert(sizeof kPatched <= engine::kUpdateQuadSize);  // another function follows
     auto* const code = const_cast<std::uint8_t*>(exported("?updateQuad@CCTextureAtlas@cocos2d@@QEAAXPEAU_ccV3F_C4B_T2F_Quad@2@I@Z"));
-    if (!code || std::memcmp(code, kOriginal, sizeof kOriginal) != 0) {
+    if (!code || std::memcmp(code, engine::kUpdateQuadStart, sizeof engine::kUpdateQuadStart) != 0) {
         log::warn("updateQuad is not the function it should be, so colours stay on one thread");
         return false;
     }
@@ -233,9 +221,8 @@ bool patchUpdateQuad() {
 
 void (*swapFunction())(void* window) {
     static auto* const function = [] {
-        static constexpr std::uintptr_t kSwapBuffers = 0xd3490;
         static constexpr std::uint8_t kStart[] = {0x83, 0x3d}, kEnd[] = {0x48, 0xff, 0xa1, 0x50, 0x02, 0x00, 0x00};  // ends in jmp [window+0x250]
-        auto* const code = reinterpret_cast<std::uint8_t const*>(GetModuleHandleA("libcocos2d.dll")) + kSwapBuffers;
+        auto* const code = reinterpret_cast<std::uint8_t const*>(GetModuleHandleA("libcocos2d.dll")) + engine::kSwapBuffers;
         bool const isRight = std::memcmp(code, kStart, sizeof kStart) == 0 && std::memcmp(code + 0x2f, kEnd, sizeof kEnd) == 0;
         return isRight ? reinterpret_cast<void (*)(void*)>(const_cast<std::uint8_t*>(code)) : nullptr;
     }();

@@ -20,17 +20,17 @@ For a bug, please add:
 3. **All or nothing.** Decide whether an object can be handled before changing it. If not, leave it to the game untouched.
 4. **No physics.** Anything that can change whether the player dies stays with the game.
 5. **Give way to other mods.** Every function that Ruby replaces or calls from a thread belongs in the lists in [EngineCheck.cpp](src/EngineCheck.cpp), so that Ruby steps back when someone has hooked it.
-6. **No guessed offsets.** Read them from the 2.2081 machine code. Where the bindings have a name for a field, use the name, and a `static_assert` if the code relies on where it is.
+6. **No guessed offsets.** Read them from the machine code of every version that Ruby supports, and put them into [GameVersion.hpp](src/GameVersion.hpp). Where the bindings have a name for a field, use the name, and a `static_assert` if the code relies on where it is.
 
 Comments say why, not what. Names are written out. Otherwise, follow the code around you.
 
 ## Check that nothing changes
 
 ```bash
-./build.sh --verify
+./build.sh --gd 2.2091 --verify
 ```
 
-This makes `build-verify/voduff.ruby.geode`. Play with it like with any other mod. It is slow, and writes lines like these into Geode's log every 250 frames:
+This makes `build/2.2091-verify/voduff.ruby.geode`. Play with it like with any other mod. It is slow, and writes lines like these into Geode's log every 250 frames:
 
 ```
 verify: 1000 frames, 9113661 sprites, ... | different: 0 sprites, 0 vertex arrays, 0 orders, 0 atlases
@@ -39,15 +39,15 @@ verify colours: 1986 frames, 8916122 objects, 8644501 painted by Ruby | differen
 
 Every number after `different:`, up to the next `|`, has to be 0. Also look at the numbers before it: a check of 0 objects proves nothing.
 
-Try at least three levels, among them one with moving and animated objects and one with "link visible" triggers. Restart a few times, leave the level and come back, and playtest in the editor. If you add a new step, add a check for it to [Verifier.hpp](src/core/Verifier.hpp).
+Do this for every version of the game that your change can affect. Try at least three levels, among them one with moving and animated objects and one with "link visible" triggers. Restart a few times, leave the level and come back, and playtest in the editor. If you add a new step, add a check for it to [Verifier.hpp](src/core/Verifier.hpp).
 
 ## Measure it
 
 ```bash
-./build.sh --bench
+./build.sh --gd 2.2091 --bench
 ```
 
-This makes a second mod, `bench/build/voduff.ruby-bench.geode`, that plays a level at a fixed timestep and then closes the game. It is controlled by environment variables, which are listed at the top of [bench/src/main.cpp](bench/src/main.cpp). The most important ones:
+This makes a second mod, `bench/build/2.2091/voduff.ruby-bench.geode`, that plays a level at a fixed timestep and then closes the game. It is controlled by environment variables, which are listed at the top of [bench/src/main.cpp](bench/src/main.cpp). The most important ones:
 
 | Variable | Meaning |
 |---|---|
@@ -69,7 +69,16 @@ Use a copy of the game for this, not the one with your saves. To get numbers tha
 
 ## Another version of the game
 
-`mod.json`, [EngineCheck.cpp](src/EngineCheck.cpp), [ObjectPainter.hpp](src/core/ObjectPainter.hpp), [SectionCuller.hpp](src/core/SectionCuller.hpp) and [BatchPreparer.hpp](src/core/BatchPreparer.hpp) depend on 2.2081. For another version, every address, field and virtual function in there has to be looked up again, and the functions that Ruby replaces have to be compared with the new ones. Changing `mod.json` alone will crash.
+[GameVersion.hpp](src/GameVersion.hpp) has a table for each version: addresses, fields of the level's layer, and how far the virtual functions have moved. For a new one:
+
+1. Look up every entry again.
+2. Compare the functions that Ruby replaces or calls with those of a version that works. Most are the same, only with other registers and offsets. If one does something else, Ruby has to do that too. They are `preUpdateVisibility`, the loop in `PlayLayer::updateVisibility`, `applyEnterEffect`, the start of `updateSyncedAnimation`, `activateObject`, `deactivateObject`, the functions listed in [EngineCheck.cpp](src/EngineCheck.cpp), and in the engine `updateTransform`, `nodeToParentTransform`, `sortAllChildren` and `updateAtlasIndex`.
+3. Check the fields of objects and sprites, which have been the same so far.
+4. Add the version to [build.sh](build.sh) and run the verify build.
+
+The bindings can be wrong. Those for 2.209 have the layer's fields where 2.2081 has them. The `static_assert`s in [ObjectPainter.hpp](src/core/ObjectPainter.hpp) compare them with the table, so if one fails, look at the machine code before you change either.
+
+Changing only the version number crashes the game. Ruby compares the time at which the game was built, and stays off if it is another one.
 
 ## Pull requests
 

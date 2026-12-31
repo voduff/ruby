@@ -315,18 +315,18 @@ public:
         }
         m_result.linked += linked.size();
         for (std::size_t i = 0; i < objects.size(); ++i) std::memcpy(reinterpret_cast<char*>(objects[i]) + 0x300, &before[i], sizeof(State));
-        for (auto field : {SectionCuller::kLeft, SectionCuller::kRight, SectionCuller::kBottom, SectionCuller::kTop}) at<int>(layer, field) = at<int>(layerBefore.data(), field);
-        at<bool>(layer, SectionCuller::kKeepObjects) = at<bool>(layerBefore.data(), SectionCuller::kKeepObjects);
+        for (auto field : {kLeft, kRight, kBottom, kTop}) at<int>(layer, field) = at<int>(layerBefore.data(), field);
+        at<bool>(layer, kKeepObjects) = at<bool>(layerBefore.data(), kKeepObjects);
         original();
         read(byGame);
 
         ++m_result.frames;
         m_result.visible += visible.size();
         m_result.leaving += leaving.size();
-        auto const* list = at<gd::vector<GameObject*>>(layer, SectionCuller::kObjects).data();
-        m_result.lists += visible.size() != static_cast<std::size_t>(at<int>(layer, SectionCuller::kCount)) || !std::equal(visible.begin(), visible.end(), list);
-        auto const* links = at<gd::vector<GameObject*>>(layer, SectionCuller::kLastLinked).data();
-        m_result.lists += linked.size() != static_cast<std::size_t>(at<int>(layer, SectionCuller::kLastLinkedCount)) || !std::equal(linked.begin(), linked.end(), links);
+        auto const* list = at<gd::vector<GameObject*>>(layer, kObjects).data();
+        m_result.lists += visible.size() != static_cast<std::size_t>(at<int>(layer, kCount)) || !std::equal(visible.begin(), visible.end(), list);
+        auto const* links = at<gd::vector<GameObject*>>(layer, kLastLinked).data();
+        m_result.lists += linked.size() != static_cast<std::size_t>(at<int>(layer, kLastLinkedCount)) || !std::equal(linked.begin(), linked.end(), links);
         std::set<GameObject*> const seen(visible.begin(), visible.end());
         std::set<GameObject*> const left(leaving.begin(), leaving.end());
         for (std::size_t i = 0; i < objects.size(); ++i) {
@@ -340,14 +340,14 @@ public:
     }
 
 private:
-    static constexpr std::size_t kLayerPart = 0x3200;
+    static constexpr std::size_t kLayerPart = kKeepObjects + 1;
     struct State {
         unsigned char bytes[0xf0];
         bool isActive() const { return bytes[5]; }
     };
     static bool isOutOfReach(GJBaseGameLayer* layer, GameObject* object) {
         int const x = object->m_outerSectionIndex, y = object->m_middleSectionIndex;
-        return x < at<int>(layer, SectionCuller::kLeft) || x > at<int>(layer, SectionCuller::kRight) || y < at<int>(layer, SectionCuller::kBottom) || y > at<int>(layer, SectionCuller::kTop);
+        return x < at<int>(layer, kLeft) || x > at<int>(layer, kRight) || y < at<int>(layer, kBottom) || y > at<int>(layer, kTop);
     }
     Result m_result;
 };

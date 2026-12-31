@@ -3,7 +3,7 @@
 	"gd": { "win": "2.2081" },
 	"id": "voduff.ruby-bench",
 	"name": "Ruby Bench",
-	"version": "v1.1.1",
+	"version": "v1.2.0",
 	"developer": "voduff",
 	"description": "Test tool for Ruby: plays a level file at a fixed timestep, times each render stage and hashes what is drawn. Does nothing unless RUBY_BENCH is set."
 }

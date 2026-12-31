@@ -9,6 +9,7 @@
 // The game's function still runs for everything else, like the size of the view. Its lists are hidden from it meanwhile.
 #include <Geode/Geode.hpp>
 
+#include "../GameVersion.hpp"
 #include "ThreadPool.hpp"
 
 #include <algorithm>
@@ -25,13 +26,6 @@ Type& at(void* object, std::size_t offset) {
 
 class SectionCuller {
 public:
-    /// Fields of the layer that this needs, in GeometryDash.exe 2.2081.
-    enum Field : std::size_t {
-        kZoom = 0x1a8, kAngle = 0x324, kCameraX = 0x50c, kCameraY = 0x510, kGroups = 0xe58, kLastLinked = 0xeb8,
-        kLastLinkedCount = 0xed0, kLastLinkedCapacity = 0xed4, kDictionary = 0x1030, kLeft = 0x308c, kRight = 0x3090, kBottom = 0x3094, kTop = 0x3098,
-        kIsEditor = 0x309c, kKeepObjects = 0x3180, kExtraWidth = 0x3208, kExtraHeight = 0x320c, kObjects = 0x3280, kCount = 0x3298,
-        kCapacity = 0x329c, kUiObjects = 0x3548, kSections = 0x3598, kSizes = 0x3640,
-    };
     static constexpr int kChunk = 64;
 
     static bool canCull(GJBaseGameLayer* layer) {
@@ -68,7 +62,7 @@ public:
         collectChunks();
         m_hasLinks = !m_layer->m_visibilityGroups.empty();
         auto const& lastLinked = at<gd::vector<GameObject*>>(m_layer, kLastLinked);
-        for (int i = 0; i < m_lastLinkedCount; ++i) lastLinked[i]->m_unk3ee = true;
+        for (int i = 0; i < m_lastLinkedCount; ++i) shouldDeactivate(lastLinked[i]) = true;
         m_next.store(0, std::memory_order_relaxed);
         if (m_total < 256) {
             work();
@@ -196,7 +190,7 @@ private:
                 // deactivateObject(false) takes an object out that is marked and active. It marks all the others.
                 if (chunk.wasVisible && !m_keepsObjects && isActive && !isVisible) found[chunk.size - ++chunk.leaving] = object;
                 // (The game marks the visible ones too, a moment later, and takes that back when it shows them.)
-                if (object->m_unk3ee == isVisible) object->m_unk3ee = !isVisible;
+                if (shouldDeactivate(object) == isVisible) shouldDeactivate(object) = !isVisible;
             }
             std::reverse(found + chunk.size - chunk.leaving, found + chunk.size);
         }
@@ -209,7 +203,7 @@ private:
             bool const isVisible = !object->m_isGroupDisabled &&
                 (!isOutside(object->getObjectTextureRect(), 0.0f, 0.0f, m_screen.width, m_screen.height) || at<bool>(object, 0x388));
             if (isVisible) m_visible.push_back(object);
-            object->m_unk3ee = !isVisible;
+            shouldDeactivate(object) = !isVisible;
         }
     }
 
@@ -227,22 +221,22 @@ private:
                 auto const group = m_layer->m_visibilityGroups.find(link);
                 if (group == m_layer->m_visibilityGroups.end()) continue;
                 for (GameObject* object : group->second) {
-                    if ((object->m_isActivated && !object->m_unk3ee) || object->m_isGroupDisabled) continue;
-                    object->m_unk3ee = false;
+                    if ((object->m_isActivated && !shouldDeactivate(object)) || object->m_isGroupDisabled) continue;
+                    shouldDeactivate(object) = false;
                     m_visible.push_back(object);
                     m_linked.push_back(object);
                 }
             }
-            std::erase_if(m_leaving, [](GameObject* object) { return !object->m_unk3ee; });
+            std::erase_if(m_leaving, [](GameObject* object) { return !shouldDeactivate(object); });
         }
         auto const& lastLinked = at<gd::vector<GameObject*>>(m_layer, kLastLinked);
         for (int i = 0; i < m_lastLinkedCount; ++i) {
-            if (lastLinked[i]->m_unk3ee) m_leavingLinked.push_back(lastLinked[i]);
+            if (shouldDeactivate(lastLinked[i])) m_leavingLinked.push_back(lastLinked[i]);
         }
     }
 
     /// The game's lists never shrink, and their used size is kept apart.
-    void store(std::vector<GameObject*> const& from, Field list, Field count, Field capacity) {
+    void store(std::vector<GameObject*> const& from, LayerField list, LayerField count, LayerField capacity) {
         auto& objects = at<gd::vector<GameObject*>>(m_layer, list);
         int const size = static_cast<int>(from.size());
         while (at<int>(m_layer, capacity) < size) {

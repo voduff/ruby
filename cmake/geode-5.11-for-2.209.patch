@@ -1,0 +1,89 @@
+--- a/loader/include/Geode/cocos/base_nodes/CCNode.h
++++ b/loader/include/Geode/cocos/base_nodes/CCNode.h
+@@ -357,6 +357,10 @@
+     virtual float getPositionX(void);
+     virtual void  setPositionY(float y);
+     virtual float getPositionY(void);
++
++    // New in 2.209
++    virtual void offsetPosition(float, float);
++    virtual void applyScale(float);
+ 
+ 
+     /**
+@@ -1969,6 +1973,7 @@
+ 
+     // 2.2 additions
+     bool m_bUseChildIndex;
++    bool m_bDisableScheduling;  // new in 2.209
+     bool m_bUnkBool2;
+ };
+ 
+--- a/loader/include/Geode/cocos/CCDirector.h
++++ b/loader/include/Geode/cocos/CCDirector.h
+@@ -450,6 +450,8 @@
+ 
+     // @note RobTop Addition
+     CC_PROPERTY(CCMouseDispatcher*, m_pMouseDispatcher, MouseDispatcher);
++    // New in 2.209
++    CC_SYNTHESIZE_READONLY_NV(double, m_lastInputTime, LastInputTime);
+ 
+     /** CCAccelerometer associated with this director
+      @since v2.0
+--- a/loader/include/Geode/cocos/robtop/mouse_dispatcher/CCMouseDelegate.h
++++ b/loader/include/Geode/cocos/robtop/mouse_dispatcher/CCMouseDelegate.h
+@@ -14,7 +14,7 @@
+ 
+ 	virtual void rightKeyUp() {}
+ 
+-	virtual void scrollWheel(float y, float x) {}
++	virtual bool scrollWheel(float y, float x) { return false; }
+ 
+ 	//pretty certain there's no fields, based on initializer
+ };
+--- a/loader/include/Geode/cocos/include/cocos2d.h
++++ b/loader/include/Geode/cocos/include/cocos2d.h
+@@ -315,6 +315,8 @@
+ 
+ //robtop
+ #include "../robtop/keyboard_dispatcher/CCKeyboardDelegate.h"
++#include "../robtop/keyboard_dispatcher/CCKeyboardActionManager.h"
++#include "../robtop/touch_dispatcher/CCTouchClipper.h"
+ #include "../robtop/keyboard_dispatcher/CCKeyboardDispatcher.h"
+ 
+ #include "../robtop/mouse_dispatcher/CCMouseDelegate.h"
+--- /dev/null
++++ b/loader/include/Geode/cocos/robtop/touch_dispatcher/CCTouchClipper.h
+@@ -0,0 +1,12 @@
++#pragma once
++#include "../../cocoa/CCGeometry.h"
++
++NS_CC_BEGIN
++
++class CC_DLL CCTouchClipper {
++public:
++    virtual ~CCTouchClipper() {}
++    virtual bool touchInsideClip(CCPoint const&) = 0;
++};
++
++NS_CC_END
+--- /dev/null
++++ b/loader/include/Geode/cocos/robtop/keyboard_dispatcher/CCKeyboardActionManager.h
+@@ -0,0 +1,17 @@
++#pragma once
++#include "../../cocoa/CCObject.h"
++#include "CCKeyboardDelegate.h"
++
++#include <vector>
++
++NS_CC_BEGIN
++
++class CC_DLL CCKeyboardActionManager : public CCObject {
++public:
++    GEODE_CUSTOM_CONSTRUCTOR_COCOS(CCKeyboardActionManager, CCObject)
++
++    virtual std::vector<int> actionsForKey(enumKeyCodes key, bool ctrl, bool alt, bool shift) = 0;
++    virtual bool handleGlobalAction(int, bool);
++};
++
++NS_CC_END
