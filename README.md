@@ -30,6 +30,15 @@ Geode never fully supported 2.209. It runs there in what it calls forward compat
 | Amethyst | 1/240 s | 1158 to 2443 fps (2.1x) | 1018 to 2439 fps (2.4x) |
 | Flamewall | 1/240 s | 2214 to 4018 fps (1.8x) | 1877 to 3580 fps (1.9x) |
 
+This and the rest of the measurements are from 2.2081. The newer versions, over the first 5000 frames at 1/240 s, average of three runs each:
+
+| Level | Version | Whole run | Heaviest 300 frames |
+|---|---|---|---|
+| Thinking Space II | 2.2091 | 853 to 2082 fps (2.4x) | 513 to 1526 fps (3.0x) |
+| Amethyst | 2.2091 | 1153 to 2441 fps (2.1x) | 881 to 2117 fps (2.4x) |
+| Thinking Space II | 2.209 | 795 to 1624 fps (2.0x) | 390 to 1258 fps (3.2x) |
+| Amethyst | 2.209 | 1104 to 1821 fps (1.6x) | 794 to 1653 fps (2.1x) |
+
 Smaller CPUs, on the busiest part of Amethyst (4 or 2 cores of the same 7950X3D, 1/240 s):
 
 | Cores | Vanilla | Ruby |
@@ -76,7 +85,7 @@ Physics can't be split because each step needs the result of the one before. Ope
 
 ### Checking that it looks the same
 
-A test build runs each frame through Ruby and through the game's own code, then compares every byte of the objects, sprites, vertices and draw order. I ran it on seven levels, with restarts and the editor, and found no differences. [CONTRIBUTING.md](CONTRIBUTING.md#check-that-nothing-changes) explains how to run it.
+A test build runs each frame through Ruby and through the game's own code, then compares every byte of the objects, sprites, vertices and draw order. I ran it on at least seven levels in each version of the game, with restarts and the editor, and found no differences. [CONTRIBUTING.md](CONTRIBUTING.md#check-that-nothing-changes) explains how to run it.
 
 ## Build
 

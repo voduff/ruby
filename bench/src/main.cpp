@@ -25,6 +25,7 @@
 #include <atomic>
 #include <chrono>
 #include <cstdio>
+#include <cstring>
 #include <fstream>
 #include <set>
 #include <sstream>
@@ -203,11 +204,24 @@ GJGameLevel* makeLevel() {
     s << f.rdbuf();
     std::string text = s.str();
     while (!text.empty() && isspace(static_cast<unsigned char>(text.back()))) text.pop_back();
+#if GEODE_COMP_GD_VERSION == 22090
+    // The bindings have the fields and the size of 2.2081, and the game would write past the end of such an object.
+    auto* level = static_cast<GJGameLevel*>(::operator new(0x840));
+    std::memset(static_cast<void*>(level), 0, 0x840);
+    reinterpret_cast<void (*)(GJGameLevel*)>(base::get() + 0x215760)(level);
+    level->init();
+    level->autorelease();
+    auto& type = *reinterpret_cast<GJLevelType*>(reinterpret_cast<char*>(level) + 0x4c4);
+    auto& length = *reinterpret_cast<int*>(reinterpret_cast<char*>(level) + 0x3cc);
+#else
     auto* level = GJGameLevel::create();
+    auto& type = level->m_levelType;
+    auto& length = level->m_levelLength;
+#endif
     level->m_levelString = text;
     level->m_levelName = "bench";
-    level->m_levelType = GJLevelType::Saved;
-    level->m_levelLength = 4;
+    type = GJLevelType::Saved;
+    length = 4;
     log::info("bench level: {} bytes", text.size());
     return level;
 }
@@ -222,6 +236,15 @@ void startLevel() {
     auto* const scene = PlayLayer::scene(makeLevel(), false);
 #endif
     CCDirector::get()->replaceScene(scene);
+}
+
+/// By its class, as the bindings of 2.209 don't know where the game keeps these.
+template <class Type>
+Type* findNode(CCNode* parent) {
+    for (auto* child : CCArrayExt<CCNode*>(parent->getChildren())) {
+        if (auto* found = typeinfo_cast<Type*>(child)) return found;
+    }
+    return nullptr;
 }
 
 void cycle(int frame) {
@@ -243,10 +266,10 @@ void cycle(int frame) {
         log::info("bench: opening the editor");
         director->replaceScene(LevelEditorLayer::scene(makeLevel(), false));
     }
-    if (auto* editor = LevelEditorLayer::get(); editor && frame > g.frames * 2 / 3 + 30) {
+    if (auto* editor = findNode<LevelEditorLayer>(director->getRunningScene()); editor && frame > g.frames * 2 / 3 + 30) {
         if (frame == g.frames * 5 / 6) {
             log::info("bench: playing in the editor");
-            editor->m_editorUI->onPlaytest(nullptr);
+            findNode<EditorUI>(editor)->onPlaytest(nullptr);
         } else if (frame < g.frames * 5 / 6) {
             editor->m_objectLayer->setPositionX(editor->m_objectLayer->getPositionX() - 12.0f);
         }
