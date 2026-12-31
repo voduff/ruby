@@ -1,6 +1,7 @@
 <p align="center"><img src="logo.png" width="160" alt="Ruby's logo: a red gem with eight facets"></p>
 <h1 align="center">Ruby</h1>
 <p align="center">A Geode mod that spreads Geometry Dash's drawing work over several CPU cores.<br>Busy levels run 2 to 3 times as fast and look the same.</p>
+<p align="center"><a href="https://voduff.github.io/ruby/"><b>Website</b></a> · <a href="https://github.com/voduff/ruby/releases/latest"><b>Download</b></a></p>
 
 ![Amethyst at the same frame, on the left without and on the right with Ruby](docs/images/comparison.jpg)
 

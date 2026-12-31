@@ -1,0 +1,39 @@
+@import 'tailwindcss';
+
+@theme {
+  --font-sans: 'Rubik Variable', system-ui, sans-serif;
+
+  --color-night: #04151a;
+  --color-cave: #0a2a31;
+  --color-panel: #071d23;
+  --color-line: #1d4a50;
+  --color-lagoon: #1f8f8f;
+  --color-mint: #7fdcc0;
+  --color-frost: #dff7ee;
+  --color-fog: #a9cbc8;
+  --color-ruby: #ff4a6e;
+  --color-blush: #ff9db1;
+
+  --animate-sweep: sweep var(--sweep, 4s) linear infinite;
+  @keyframes sweep {
+    from { left: 0; }
+    to { left: var(--sweep-to, 100%); }
+  }
+}
+
+@layer base {
+  html { scroll-behavior: smooth; }
+  body { @apply bg-night font-sans text-frost antialiased; }
+  h1, h2, h3 { text-wrap: balance; }
+  :focus-visible { outline: 3px solid var(--color-mint); outline-offset: -3px; }
+  @media (prefers-reduced-motion: reduce) {
+    html { scroll-behavior: auto; }
+    *, *::before, *::after { animation: none !important; transition: none !important; }
+  }
+}
+
+/* Two corners cut off, like a facet. */
+@utility cut {
+  --cut: 12px;
+  clip-path: polygon(var(--cut) 0, 100% 0, 100% calc(100% - var(--cut)), calc(100% - var(--cut)) 100%, 0 100%, 0 var(--cut));
+}

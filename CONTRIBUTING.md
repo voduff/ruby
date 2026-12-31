@@ -88,3 +88,5 @@ Changing only the version number crashes the game. Ruby compares the time at whi
 - If you used AI, say so. You answer for the code either way.
 
 The pictures in the README come from [docs/images/src](docs/images/src). `render.sh` there makes them again.
+
+The [website](https://voduff.github.io/ruby/) is in [site](site), made with React and Tailwind CSS. `npm install` and `npm run dev` in there start it, and `./deploy.sh` puts it online. Its numbers are in [data.js](site/src/data.js).
