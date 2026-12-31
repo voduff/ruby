@@ -27,6 +27,13 @@
 				"arrows": true,
 				"slider": true
 			}
+		},
+		"one-cache": {
+			"name": "Stay On One Chip",
+			"description": "Some CPUs are made of several chips with a cache each, like many Ryzen 9 ones. This keeps the game on the chip with the largest cache, which is <cg>much faster</c>. Does nothing on other CPUs.",
+			"type": "bool",
+			"default": true,
+			"requires-restart": true
 		}
 	}
 }

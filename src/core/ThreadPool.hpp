@@ -21,9 +21,11 @@ public:
 
     ~ThreadPool() { stop(); }
 
-    void start(int workers) {
+    /// @param prepare called by every worker before anything else
+    void start(int workers, void (*prepare)() = nullptr) {
         if (workers == size()) return;
         stop();
+        m_prepare = prepare;
         m_quit.store(false);
         for (int i = 0; i < workers; ++i) m_threads.emplace_back([this, i] { work(i + 1); });
     }
@@ -67,6 +69,7 @@ private:
     static constexpr int kSpins = 20000;  // roughly half a millisecond to a millisecond
 
     void work(int thread) {
+        if (m_prepare) m_prepare();
         std::uint32_t seen = m_signal.load();
         while (!m_quit.load()) {
             // Either the caller sees this thread inside, or this thread sees that the job is closed.
@@ -86,6 +89,7 @@ private:
     }
 
     std::vector<std::thread> m_threads;
+    void (*m_prepare)() = nullptr;
     Job m_job = nullptr;
     void* m_context = nullptr;
     alignas(64) std::atomic<std::uint32_t> m_signal{0};

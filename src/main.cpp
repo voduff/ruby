@@ -11,6 +11,7 @@
 #include <Geode/modify/PlayLayer.hpp>
 
 #include "core/BatchPreparer.hpp"
+#include "core/CacheGroup.hpp"
 #include "core/ObjectPainter.hpp"
 #include "core/SectionCuller.hpp"
 #include "core/SwapThread.hpp"
@@ -38,7 +39,12 @@ public:
 
     void setThreads(int threads) {
         m_threads = threads > 0 ? threads : automaticThreads();
-        if (m_pool.size() > 0) m_pool.start(m_threads);
+        if (m_pool.size() > 0) m_pool.start(m_threads, &Renderer::stayTogether);
+    }
+
+    /// Keeps the calling thread on the processors that share the largest cache.
+    static void stayTogether() {
+        if (s_processors) SetThreadAffinityMask(GetCurrentThread(), s_processors);
     }
 
     /// Before the level is updated: the threads get ready while the game is still busy with physics. In a level with
@@ -185,7 +191,13 @@ private:
         if (!m_isUsable) return;
         m_canPaint = ruby::isGameUntouched() && ruby::patchUpdateQuad();
         m_canSwapAside = ruby::swapFunction() != nullptr;
-        m_pool.start(m_threads);
+        if (Mod::get()->getSettingValue<bool>("one-cache")) s_processors = ruby::largestCacheGroup();
+        if (s_processors) {
+            stayTogether();
+            m_threads = std::min(m_threads, std::max(1, ruby::countProcessors(s_processors) - 2));
+            log::info("staying on the {} processors that share the largest cache", ruby::countProcessors(s_processors));
+        }
+        m_pool.start(m_threads, &Renderer::stayTogether);
         log::info("using {} extra threads for {}", m_threads, m_canPaint ? "sprites and colours" : "sprites");
     }
 
@@ -226,6 +238,7 @@ private:
     int m_culledFrames = 0;
 #endif
 
+    static inline KAFFINITY s_processors = 0;
     ruby::ThreadPool m_pool;
     ruby::SwapThread m_swapThread;
     ruby::BatchPreparer m_preparer{&ruby::isPlainSprite};
@@ -344,7 +357,7 @@ class $modify(CCEGLView) {
         auto* const window = getWindow();
         if (!window || !renderer.canSwapAside()) return CCEGLView::swapBuffers();
         glFlush();  // so that the other thread finds everything drawn
-        renderer.swapThread().begin(ruby::swapFunction(), window);
+        renderer.swapThread().begin(ruby::swapFunction(), window, &Renderer::stayTogether);
     }
 
     void toggleFullScreen(bool fullscreen, bool borderless, bool fix) {

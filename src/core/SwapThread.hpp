@@ -14,8 +14,13 @@ class SwapThread {
 public:
     using Swap = void (*)(void* window);
 
-    void begin(Swap swap, void* window) {
-        if (!m_thread.joinable()) m_thread = std::thread([this] { work(); });
+    void begin(Swap swap, void* window, void (*prepare)()) {
+        if (!m_thread.joinable()) {
+            m_thread = std::thread([this, prepare] {
+                prepare();
+                work();
+            });
+        }
         m_swap = swap;
         m_window = window;
         m_isPending = true;
