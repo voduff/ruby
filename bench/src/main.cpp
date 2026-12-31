@@ -1,0 +1,269 @@
+// Benchmark and parity harness for Ruby. Controlled by environment variables:
+//   RUBY_BENCH=<level file>    encoded level string to play (nothing happens without it)
+//   RUBY_BENCH_OUT=<dir>       where results go
+//   RUBY_BENCH_FRAMES=<n>      frames to run, default 3000
+//   RUBY_BENCH_HASH=1          hash every batch node's quads each frame (slow: not for timing)
+//   RUBY_BENCH_SHOTS=a,b,c     frames to save as PPM
+//   RUBY_BENCH_DT=<seconds>    timestep of a frame, default 1/60
+//   RUBY_BENCH_CYCLE=1         restart every 150 frames, switch Ruby off and on, leave the level, play it again, and open it
+//                              in the editor
+#include <Geode/Geode.hpp>
+#include <Geode/modify/CCDirector.hpp>
+#include <Geode/modify/CCScheduler.hpp>
+#include <Geode/modify/CCSpriteBatchNode.hpp>
+#include <Geode/modify/CCEGLView.hpp>
+#include <Geode/modify/CCTextureAtlas.hpp>
+#include <Geode/modify/GJBaseGameLayer.hpp>
+#include <Geode/modify/MenuLayer.hpp>
+#include <Geode/modify/PlayLayer.hpp>
+#include <chrono>
+#include <cstdio>
+#include <fstream>
+#include <set>
+#include <sstream>
+
+using namespace geode::prelude;
+
+namespace {
+
+enum Stage { kFrame, kUpdate, kVisibility, kPreVisibility, kVisit, kBatchDraw, kAtlasDraw, kBatchVisit, kSwap, kStageCount };
+constexpr char const* kStageNames[] = {"frame", "update", "updateVisibility", "preUpdateVisibility", "visit", "batchDraw", "atlasDraw", "batchVisit", "swap"};
+
+struct Bench {
+    bool active = false, playing = false, done = false, hash = false, cycle = false;
+    std::string level, out;
+    int frames = 3000, frame = 0;
+    float dt = 1.0f / 60.0f;
+    std::set<int> shots;
+    double t[kStageCount] = {};
+    std::vector<std::array<float, kStageCount + 1>> rows;
+    std::ofstream hashes;
+    uint64_t frameHash = 0, quads = 0;
+    std::chrono::steady_clock::time_point last;
+} g;
+
+double ms(std::chrono::steady_clock::duration d) { return std::chrono::duration<double, std::milli>(d).count(); }
+
+struct StageTimer {
+    Stage stage;
+    std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
+    explicit StageTimer(Stage s) : stage(s) {}
+    ~StageTimer() { if (g.playing) g.t[stage] += ms(std::chrono::steady_clock::now() - start); }
+};
+
+std::string env(char const* name, std::string fallback = "") {
+    char buffer[1024];
+    DWORD n = GetEnvironmentVariableA(name, buffer, sizeof buffer);
+    return n && n < sizeof buffer ? std::string(buffer, n) : fallback;
+}
+
+uint64_t fnv(void const* data, size_t size, uint64_t h) {
+    auto* p = static_cast<uint64_t const*>(data);
+    for (size_t i = 0; i < size / 8; ++i) h = (h ^ p[i]) * 0x100000001b3ull, h ^= h >> 29;
+    return h;
+}
+
+void screenshot(int frame) {
+    GLint vp[4];
+    glGetIntegerv(GL_VIEWPORT, vp);
+    std::vector<unsigned char> pixels(vp[2] * vp[3] * 3);
+    glPixelStorei(GL_PACK_ALIGNMENT, 1);
+    glReadPixels(0, 0, vp[2], vp[3], GL_RGB, GL_UNSIGNED_BYTE, pixels.data());
+    std::ofstream f(g.out + "/f" + std::to_string(frame) + ".ppm", std::ios::binary);
+    f << "P6\n" << vp[2] << " " << vp[3] << "\n255\n";
+    for (int y = vp[3] - 1; y >= 0; --y) f.write(reinterpret_cast<char*>(&pixels[y * vp[2] * 3]), vp[2] * 3);
+}
+
+void finish() {
+    g.done = true;
+    g.playing = false;
+    std::ofstream f(g.out + "/times.csv");
+    for (auto* n : kStageNames) f << n << ",";
+    f << "quads\n";
+    for (auto& r : g.rows) {
+        for (float v : r) f << v << ",";
+        f << "\n";
+    }
+    f.close();
+    g.hashes.close();
+    log::info("bench finished: {} frames", g.rows.size());
+    Sleep(1500);  // the log is written by another thread
+    TerminateProcess(GetCurrentProcess(), 0);
+}
+
+GJGameLevel* makeLevel() {
+    std::ifstream f(g.level, std::ios::binary);
+    std::stringstream s;
+    s << f.rdbuf();
+    std::string text = s.str();
+    while (!text.empty() && isspace(static_cast<unsigned char>(text.back()))) text.pop_back();
+    auto* level = GJGameLevel::create();
+    level->m_levelString = text;
+    level->m_levelName = "bench";
+    level->m_levelType = GJLevelType::Saved;
+    level->m_levelLength = 4;
+    log::info("bench level: {} bytes", text.size());
+    return level;
+}
+
+void startLevel() { CCDirector::get()->replaceScene(PlayLayer::scene(makeLevel(), false, false)); }
+
+void cycle(int frame) {
+    auto* director = CCDirector::get();
+    auto* ruby = Loader::get()->getLoadedMod("voduff.ruby");
+    if (auto* layer = PlayLayer::get(); layer && frame % 150 == 149) layer->resetLevel();
+    if (ruby && frame % 400 == 200) ruby->setSettingValue<bool>("enabled", false);
+    if (ruby && frame % 400 == 260) ruby->setSettingValue<bool>("enabled", true);
+    if (ruby && frame % 400 == 300) ruby->setSettingValue<int64_t>("threads", frame % 800 == 300 ? 3 : 0);
+    if (frame == g.frames / 3) {
+        log::info("bench: leaving the level");
+        director->replaceScene(MenuLayer::scene(false));
+    }
+    if (frame == g.frames / 3 + 60) {
+        log::info("bench: playing it again");
+        startLevel();
+    }
+    if (frame == g.frames * 2 / 3) {
+        log::info("bench: opening the editor");
+        director->replaceScene(LevelEditorLayer::scene(makeLevel(), false));
+    }
+    if (auto* editor = LevelEditorLayer::get(); editor && frame > g.frames * 2 / 3 + 30) {
+        if (frame == g.frames * 5 / 6) {
+            log::info("bench: playing in the editor");
+            editor->m_editorUI->onPlaytest(nullptr);
+        } else if (frame < g.frames * 5 / 6) {
+            editor->m_objectLayer->setPositionX(editor->m_objectLayer->getPositionX() - 12.0f);
+        }
+    }
+}
+
+}  // namespace
+
+$on_mod(Loaded) {
+    g.level = env("RUBY_BENCH");
+    g.active = !g.level.empty();
+    if (!g.active) return;
+    g.out = env("RUBY_BENCH_OUT", ".");
+    g.frames = std::stoi(env("RUBY_BENCH_FRAMES", "3000"));
+    g.hash = env("RUBY_BENCH_HASH") == "1";
+    g.cycle = env("RUBY_BENCH_CYCLE") == "1";
+    g.dt = std::stof(env("RUBY_BENCH_DT", "0.0166666667"));
+    std::stringstream shots(env("RUBY_BENCH_SHOTS"));
+    for (std::string part; std::getline(shots, part, ',');) g.shots.insert(std::stoi(part));
+    if (g.hash) g.hashes.open(g.out + "/hashes.txt");
+}
+
+class $modify(MenuLayer) {
+    bool init() {
+        if (!MenuLayer::init()) return false;
+        static bool started = false;
+        if (g.active && !started) {
+            started = true;
+            Loader::get()->queueInMainThread([] { startLevel(); });
+        }
+        return true;
+    }
+};
+
+class $modify(CCScheduler) {
+    void update(float dt) {
+        if (g.playing) dt = g.dt;
+        CCScheduler::update(dt);
+    }
+};
+
+class $modify(PlayLayer) {
+    void destroyPlayer(PlayerObject* player, GameObject* object) {
+        if (g.active && object != m_anticheatSpike) return;
+        PlayLayer::destroyPlayer(player, object);
+    }
+    void startGame() {
+        PlayLayer::startGame();
+        if (!g.active || g.playing || g.done) return;
+        srand(1);
+        // As fast as it can.
+        CCApplication::get()->toggleVerticalSync(false);
+        CCDirector::get()->setAnimationInterval(1.0 / 20000.0);
+        g.playing = true;
+        g.last = std::chrono::steady_clock::now();
+        log::info("bench playing: {} objects", m_objects->count());
+    }
+    void updateVisibility(float dt) {
+        StageTimer t(kVisibility);
+        PlayLayer::updateVisibility(dt);
+    }
+};
+
+class $modify(GJBaseGameLayer) {
+    void update(float dt) {
+        StageTimer t(kUpdate);
+        GJBaseGameLayer::update(dt);
+    }
+    void preUpdateVisibility(float dt) {
+        StageTimer t(kPreVisibility);
+        GJBaseGameLayer::preUpdateVisibility(dt);
+    }
+    void visit() {
+        if (g.playing && g.hash) {
+            for (unsigned int n = 0; n < m_batchNodes->count(); ++n) {
+                auto* node = static_cast<CCSpriteBatchNode*>(m_batchNodes->objectAtIndex(n));
+                auto* data = node->m_pChildren ? node->m_pChildren->data : nullptr;
+                if (g.frame == 0 && typeid(*node) != typeid(CCSpriteBatchNode)) log::info("node {} is a {}", n, typeid(*node).name());
+                static int reports = 0;
+                for (unsigned int i = 0; data && i < data->num && reports < 12; ++i) {
+                    if (data->arr[i]) continue;
+                    ++reports;
+                    log::info("frame {}: node {} ({}) slot {} of {} is empty, reorder {}, visible {}, quads {}", g.frame, n, typeid(*node).name(), i, data->num, node->m_bReorderChildDirty, node->isVisible(), node->getTextureAtlas()->getTotalQuads());
+                }
+            }
+        }
+        StageTimer t(kVisit);
+        GJBaseGameLayer::visit();
+    }
+};
+
+class $modify(CCSpriteBatchNode) {
+    void draw() {
+        StageTimer t(kBatchDraw);
+        CCSpriteBatchNode::draw();
+    }
+    // Sorting happens in here too. Ruby's preparation counts as part of the first node's visit.
+    void visit() {
+        StageTimer t(kBatchVisit);
+        CCSpriteBatchNode::visit();
+    }
+};
+
+class $modify(CCTextureAtlas) {
+    void drawQuads() {
+        if (g.playing) {
+            g.quads += m_uTotalQuads;
+            if (g.hash) g.frameHash = fnv(m_pQuads, m_uTotalQuads * sizeof(*m_pQuads), g.frameHash + m_uTotalQuads);
+        }
+        StageTimer t(kAtlasDraw);
+        CCTextureAtlas::drawQuads();
+    }
+};
+
+class $modify(CCEGLView) {
+    void swapBuffers() {
+        if (g.playing && g.shots.contains(g.frame)) screenshot(g.frame);
+        {
+            StageTimer t(kSwap);
+            CCEGLView::swapBuffers();
+        }
+        if (!g.playing) return;
+        auto now = std::chrono::steady_clock::now();
+        g.t[kFrame] = ms(now - g.last);
+        g.last = now;
+        std::array<float, kStageCount + 1> row;
+        for (int i = 0; i < kStageCount; ++i) row[i] = static_cast<float>(g.t[i]), g.t[i] = 0;
+        row[kStageCount] = static_cast<float>(g.quads);
+        g.quads = 0;
+        g.rows.push_back(row);
+        if (g.hash) g.hashes << g.frame << " " << std::hex << g.frameHash << std::dec << "\n";
+        g.frameHash = 0;
+        if (g.cycle) cycle(g.frame);
+        if (++g.frame >= g.frames) finish();
+    }
+};

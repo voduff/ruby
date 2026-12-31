@@ -1,0 +1,32 @@
+{
+	"geode": "5.10.1",
+	"gd": {
+		"win": "2.2081"
+	},
+	"id": "voduff.ruby",
+	"name": "Ruby",
+	"version": "v1.0.0",
+	"developer": "voduff",
+	"description": "Prepares the level's sprites on several CPU cores instead of one, for more FPS in busy levels. Looks exactly the same.",
+	"settings": {
+		"enabled": {
+			"name": "Enabled",
+			"description": "Use several threads to prepare the level for drawing. Can be changed at any time.",
+			"type": "bool",
+			"default": true
+		},
+		"threads": {
+			"name": "Extra Threads",
+			"description": "How many threads help the game's own. <cy>0 picks a number for your CPU</c>. More is not always faster: it only pays off as long as there is enough to share.",
+			"type": "int",
+			"default": 0,
+			"min": 0,
+			"max": 31,
+			"control": {
+				"input": true,
+				"arrows": true,
+				"slider": true
+			}
+		}
+	}
+}
