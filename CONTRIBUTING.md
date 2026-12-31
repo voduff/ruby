@@ -1,10 +1,10 @@
 # Contributing
 
-Ruby has one promise: **the game looks and plays exactly as without it, only faster.** A change that breaks this isn't worth any frame rate.
+The game has to look and play exactly as it does without Ruby. Changes that break this won't be merged, however fast they are.
 
 ## Before you start
 
-Open an issue for anything bigger than a fix, and say what you want to speed up and how long it takes now. Many ideas turn out not to matter: the branch `experiment/direct-vertices` was one that made things slower.
+Open an issue for anything bigger than a fix. Say what you want to speed up and how long it takes now. Measure before you build: `experiment/direct-vertices` looked like a good idea and made things slower.
 
 For a bug, please add:
 
@@ -18,7 +18,7 @@ For a bug, please add:
 1. **Same results, to the last bit.** Use the game's operations in the game's order. `a + (b + c)` is not `(a + b) + c`.
 2. **Threads only touch what belongs to them.** One object and its sprites, or one batch node. Everything shared is only read. No OpenGL, no `rand()`, and no `retain()` or `release()` on a helper thread.
 3. **All or nothing.** Decide whether an object can be handled before changing it. If not, leave it to the game untouched.
-4. **No physics.** What decides over life and death stays with the game.
+4. **No physics.** Anything that can change whether the player dies stays with the game.
 5. **Give way to other mods.** Every function that Ruby replaces or calls from a thread belongs in the lists in [EngineCheck.cpp](src/EngineCheck.cpp), so that Ruby steps back when someone has hooked it.
 6. **No guessed offsets.** Read them from the 2.2081 machine code. Where the bindings have a name for a field, use the name, and a `static_assert` if the code relies on where it is.
 

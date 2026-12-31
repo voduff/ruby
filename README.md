@@ -1,6 +1,6 @@
 <p align="center"><img src="logo.png" width="160" alt="Ruby's logo: a red gem with eight facets"></p>
 <h1 align="center">Ruby</h1>
-<p align="center">Geometry Dash prepares every frame on one CPU core. This Geode mod uses several.<br><b>Up to 3.3 times the frame rate in busy levels, and the same picture.</b></p>
+<p align="center">A Geode mod that spreads Geometry Dash's drawing work over several CPU cores.<br>Busy levels run 2 to 3 times as fast and look the same.</p>
 
 ![Amethyst at the same frame, on the left without and on the right with Ruby](docs/images/comparison.jpg)
 
@@ -8,7 +8,7 @@
 
 For Geometry Dash **2.2081** on Windows or through Proton, with **Geode 5.10.1** or a later version 5. Other versions of the game are not supported.
 
-## How much faster?
+## Speed
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/benchmark-dark.png">
@@ -22,12 +22,18 @@ For Geometry Dash **2.2081** on Windows or through Proton, with **Geode 5.10.1**
 | Amethyst | 1/240 s | 1158 to 2443 fps (2.1x) | 1018 to 2439 fps (2.4x) |
 | Flamewall | 1/240 s | 2214 to 4018 fps (1.8x) | 1877 to 3580 fps (1.9x) |
 
-What to expect:
+Smaller CPUs, on the busiest part of Amethyst (4 or 2 cores of the same 7950X3D, 1/240 s):
 
-- **Busy levels gain the most.** With little on screen there is nothing to share out, and Ruby costs about 0.02 ms per frame.
-- **CPUs made of several chips gain extra.** The 7950X3D is one. Ruby keeps the game on the chip with the largest cache. With vanilla tied to that chip by hand, the first row is 2.3x and 2.5x.
-- **The graphics card can be the limit.** At 2560x1440, an RTX 5080 stops at about 800 fps in the heaviest part of Thinking Space II, whatever the CPU does.
-- **Turn vertical sync off** to see any of it.
+| Cores | Vanilla | Ruby |
+|---|---|---|
+| 4 | 536 fps | 1172 fps (2.2x) |
+| 2 (one run only) | 591 fps | 938 fps (1.6x) |
+
+A real 4-core PC also has slower cores, so expect lower numbers on both sides.
+
+Ruby won't help if your graphics card is the slow part. An RTX 5080 at 2560x1440 tops out around 800 fps in the heaviest part of Thinking Space II. It also won't help in empty levels, where it costs about 0.02 ms per frame, or with vertical sync on.
+
+On CPUs with two chips, like the 7950X3D, some of the gain comes from Ruby keeping the game on the chip with more cache. If you pin vanilla to that chip yourself, the first row becomes 2.3x and 2.5x.
 
 ## Install
 
@@ -58,11 +64,11 @@ If another mod changes the same functions of the game, Ruby leaves those to the 
 | Hand the frame to the system | the game waits | another thread waits, unless vertical sync is on | [SwapThread](src/core/SwapThread.hpp) |
 | Physics, triggers, special objects, OpenGL | one core | one core, the game's own code | |
 
-The last row is why there is a limit: every physics step depends on the one before, and OpenGL takes commands from one thread.
+Physics can't be split because each step needs the result of the one before. OpenGL only takes commands from one thread.
 
-### Is it really the same picture?
+### Checking that it looks the same
 
-A test build does the work of a frame twice from the same state, once by Ruby and once by the game, and compares all bytes of the objects, sprites, vertices and the draw order. In seven levels, with restarts and the editor, no byte was different. [CONTRIBUTING.md](CONTRIBUTING.md#check-that-nothing-changes) explains how to run it.
+A test build runs each frame through Ruby and through the game's own code, then compares every byte of the objects, sprites, vertices and draw order. I ran it on seven levels, with restarts and the editor, and found no differences. [CONTRIBUTING.md](CONTRIBUTING.md#check-that-nothing-changes) explains how to run it.
 
 ## Build
 
@@ -88,10 +94,10 @@ The script looks for these in the places below. Set the variables if yours are e
 
 `./build.sh --install` also copies the mod into the game, if Steam has it in its default folder.
 
-## Good to know
+## Notes
 
 - Ruby was written with Claude. Geode doesn't accept mods written by AI on its index, so it can't be published there.
 - There is no licence yet, so nobody else may redistribute it.
 - Geometry Dash belongs to RobTop Games. This repository has none of its files, apart from the screenshot.
 
-Want to change something? Read [CONTRIBUTING.md](CONTRIBUTING.md) first.
+To change something, read [CONTRIBUTING.md](CONTRIBUTING.md).

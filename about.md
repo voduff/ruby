@@ -1,8 +1,8 @@
 # Ruby
 
-Geometry Dash prepares everything it draws on **one** CPU core. Ruby shares that work out over several, so busy levels run at a higher frame rate. The picture stays the same.
+Geometry Dash does all its drawing work on one CPU core. Ruby spreads it over several. Busy levels run about twice as fast on 4 cores and look the same.
 
-It helps most in levels with thousands of objects on screen. Where there is little to draw, or where the time goes into physics and triggers, it makes no real difference and mostly keeps out of the way.
+It won't help if your graphics card is the slow part, or in levels with little on screen.
 
 ## Settings
 
@@ -10,6 +10,6 @@ It helps most in levels with thousands of objects on screen. Where there is litt
 - **Extra Threads**: 0 picks a number for your CPU.
 - **Stay On One Chip**: for CPUs made of several chips, like many Ryzen 9 ones. Leave it on.
 
-Turn off vertical sync to get all of it: with it, the game waits for the screen anyway.
+Turn vertical sync off, or the game will keep waiting for your screen.
 
 If another mod changes the same parts of the engine, Ruby leaves those parts alone and says so in the log.
