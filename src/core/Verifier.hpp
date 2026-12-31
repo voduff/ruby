@@ -21,6 +21,14 @@ public:
     Result const& result() const { return m_result; }
 
     void run(BatchPreparer& preparer, ThreadPool& pool, std::vector<cocos2d::CCSpriteBatchNode*> const& nodes) {
+        collect(nodes);
+        copyOut(m_before);
+        preparer.run(pool);
+        compareWithEngine(nodes);
+    }
+
+protected:
+    void collect(std::vector<cocos2d::CCSpriteBatchNode*> const& nodes) {
         m_regions.clear();
         for (auto* node : nodes) {
             addRegion(kNode, node, sizeof *node);
@@ -32,8 +40,9 @@ public:
             addSprites(node->m_pChildren);
             m_result.sortedNodes += node->m_bReorderChildDirty;
         }
-        copyOut(m_before);
-        preparer.run(pool);
+    }
+
+    void compareWithEngine(std::vector<cocos2d::CCSpriteBatchNode*> const& nodes) {
         for (auto* node : nodes) node->sortAllChildren();
         copyOut(m_byRuby);
 
@@ -54,7 +63,6 @@ public:
         ++m_result.frames;
     }
 
-private:
     enum Kind { kNode, kAtlas, kQuad, kArray, kSprite };
     struct Region {
         Kind kind;
@@ -103,6 +111,52 @@ private:
     Result m_result;
 };
 
+/// Preparing while drawing: does it all at once first, puts everything back, does it again as usual, and compares every
+/// node at the moment it is drawn, and everything at the end.
+class OverlapVerifier : Verifier {
+public:
+    struct Result {
+        std::uint64_t frames = 0, draws = 0, differentDraws = 0, differentRegions = 0;
+    };
+    Result const& result() const { return m_overlap; }
+
+    void begin(BatchPreparer& preparer, ThreadPool& pool, std::vector<cocos2d::CCSpriteBatchNode*> const& nodes) {
+        collect(nodes);
+        copyOut(m_before);
+        preparer.run(pool);
+        copyOut(m_byRuby);
+        for (Region const& region : m_regions) std::memcpy(region.data, &m_before[region.offset], region.size);
+        preparer.clear();
+        for (auto* node : nodes) preparer.add(node);
+        preparer.begin(pool);
+        m_isActive = true;
+        ++m_overlap.frames;
+    }
+
+    void onDraw(cocos2d::CCSpriteBatchNode* node) {
+        if (!m_isActive) return;
+        for (Region const& region : m_regions) {
+            if (region.kind != kQuad || region.data != node->m_pobTextureAtlas->m_pQuads) continue;
+            ++m_overlap.draws;
+            m_overlap.differentDraws += std::memcmp(region.data, &m_byRuby[region.offset], region.size) != 0;
+        }
+    }
+
+    void onEnd() {
+        if (!m_isActive) return;
+        m_isActive = false;
+        for (Region const& region : m_regions) {
+            // Drawing changes the nodes and atlases themselves.
+            if (region.kind == kNode || region.kind == kAtlas) continue;
+            m_overlap.differentRegions += std::memcmp(region.data, &m_byRuby[region.offset], region.size) != 0;
+        }
+    }
+
+private:
+    bool m_isActive = false;
+    Result m_overlap;
+};
+
 /// The same for the colours: Ruby paints its objects, everything is put back, the game goes through the full list, and
 /// all bytes of the objects that Ruby had painted have to be the same.
 class PaintVerifier {
@@ -120,7 +174,8 @@ public:
         for (int i = 0; i < layer->m_activeObjectsCount; ++i) {
             GameObject* object = layer->m_activeObjects[i];
             m_current = i;
-            add(kObject, object, sizeof(GameObject));
+            bool const isEnhanced = object->getHasSyncedAnimation() || object->getHasRotateAction();
+            add(kObject, object, isEnhanced ? sizeof(EnhancedGameObject) : sizeof(GameObject));
             if (object->m_baseColor) add(kColor, object->m_baseColor, sizeof *object->m_baseColor);
             if (object->m_detailColor) add(kColor, object->m_detailColor, sizeof *object->m_detailColor);
             addQuad(object);

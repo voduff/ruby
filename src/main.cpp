@@ -11,6 +11,7 @@
 #include "core/BatchPreparer.hpp"
 #include "core/ObjectPainter.hpp"
 #include "core/SectionCuller.hpp"
+#include "core/Timing.hpp"
 #ifdef RUBY_VERIFY
 #include "core/Verifier.hpp"
 #endif
@@ -46,7 +47,8 @@ public:
         }
     }
 
-    void beginLevel(CCArray* batchNodes) {
+    void beginLevel(CCArray* batchNodes, bool isFlashing) {
+        m_isFlashing = isFlashing;
         ++m_frame;
         m_batchNodes = nullptr;
         if (!m_isEnabled || !batchNodes) return;
@@ -56,7 +58,8 @@ public:
 
     /// Around PlayLayer::updateVisibility(). The game first collects the objects on screen and mixes the colours; from
     /// then on every object is looked at on its own.
-    void beginVisibility(PlayLayer* layer) {
+    void beginVisibility(PlayLayer* layer, float deltaTime) {
+        m_deltaTime = deltaTime;
         if (!m_isEnabled) return;
         check();
         if (m_canPaint) m_visibleLayer = layer;
@@ -72,8 +75,11 @@ public:
         m_culler.before(layer);
         original();
         m_culler.after();
+        RUBY_SINCE("1 game's view");
         m_culler.look(m_pool);
+        RUBY_SINCE("2 cull");
         m_culler.apply();
+        RUBY_SINCE("3 take out");
     }
     void beforeObjects() {
         if (!m_visibleLayer) return;
@@ -82,14 +88,17 @@ public:
         m_busyFrames = kStayAwake;
 #ifdef RUBY_VERIFY
         m_paintVerifier.beforePainting(layer);
-        m_painter.run(layer, m_pool);
+        m_painter.run(layer, m_deltaTime, m_pool);
         m_paintVerifier.afterPainting(m_painter);
 #else
-        m_painter.run(layer, m_pool);
+        RUBY_SINCE("4 mix colours");
+        m_painter.run(layer, m_deltaTime, m_pool);
         m_painter.shortenList();
+        RUBY_SINCE("5 paint");
 #endif
     }
     void onObjectsDone() {
+        RUBY_SINCE("6 game's objects");
         m_painter.restoreList();
 #ifdef RUBY_VERIFY
         m_paintVerifier.compare(m_painter);
@@ -100,7 +109,14 @@ public:
         m_painter.restoreList();
     }
 
-    void endLevel() { m_batchNodes = nullptr; }
+    void endLevel() {
+        m_batchNodes = nullptr;
+        m_preparer.finish();
+#ifdef RUBY_VERIFY
+        m_overlapVerifier.onEnd();
+#endif
+        ++m_frame;  // whatever is drawn from here on is not prepared
+    }
 
     /// The level's layer still moves and flips objects at the start of its visit(). That is over when the first batch
     /// node is about to be drawn, and nothing changes them from there on.
@@ -110,25 +126,44 @@ public:
         m_preparer.clear();
         for (unsigned int i = 0; i < nodes->count(); ++i) {
             auto* node = static_cast<CCSpriteBatchNode*>(nodes->objectAtIndex(i));
-            if (node->isVisible() && node->getTextureAtlas()->getTotalQuads() > 0) m_preparer.add(node);
+            if (node->isVisible() && node->getTextureAtlas()->getTotalQuads() > 0) m_preparer.add(node, m_known[node].turn);
         }
+        m_turn = 0;
 #ifdef RUBY_VERIFY
         verify(nodes);
 #else
         if (!m_preparer.isWorthwhile()) return;
         m_busyFrames = kStayAwake;
-        m_preparer.run(m_pool);
+        RUBY_SINCE("8 before first node");
+        m_preparer.begin(m_pool);
+        // While the screen flashes, the layer draws in several passes and changes things in between.
+        if (m_isFlashing) m_preparer.finish();
+        RUBY_SINCE("9 start preparing");
 #endif
-        for (auto* node : m_preparer.prepared()) m_preparedIn[node] = m_frame;
+        for (int i = 0; i < m_preparer.size(); ++i) {
+            auto& known = m_known[m_preparer.node(i)];
+            known.frame = m_frame;
+            known.index = i;
+        }
     }
 
+    /// Makes sure that the node can be drawn, and returns whether its sprites are in place.
+    bool finish(CCSpriteBatchNode* node) {
+        auto const found = m_known.find(node);
+        if (found == m_known.end() || found->second.frame != m_frame) return false;
+        found->second.turn = ++m_turn;
+        m_preparer.finish(found->second.index);
+#ifdef RUBY_VERIFY
+        m_overlapVerifier.onDraw(node);
+#endif
+        return true;
+    }
     bool isPrepared(CCSpriteBatchNode* node) const {
-        if (!m_isEnabled) return false;
-        auto const found = m_preparedIn.find(node);
-        return found != m_preparedIn.end() && found->second == m_frame;
+        auto const found = m_known.find(node);
+        return found != m_known.end() && found->second.frame == m_frame;
     }
 
-    void forgetLevel() { m_preparedIn.clear(); }
+    void forgetLevel() { m_known.clear(); }
 
 private:
     static constexpr int kStayAwake = 10;  // frames
@@ -157,11 +192,15 @@ private:
             auto* node = static_cast<CCSpriteBatchNode*>(nodes->objectAtIndex(i));
             if (node->isVisible() && node->getTextureAtlas()->getTotalQuads() > 0) drawn.push_back(node);
         }
+        // Every other time with the overlap of a normal build.
+        if (++m_verifiedFrames % 2 == 0) return m_overlapVerifier.begin(m_preparer, m_pool, drawn);
         m_verifier.run(m_preparer, m_pool, drawn);
         auto const& r = m_verifier.result();
         if (r.frames % 250 != 0) return;
         log::info("verify: {} frames, {} sprites, {} moved, {} nodes sorted | different: {} sprites, {} vertex arrays, {} orders, {} atlases | {} left to the engine, {} empty slots",
             r.frames, r.sprites, r.dirtySprites, r.sortedNodes, r.differentSprites, r.differentQuads, r.differentOrders, r.differentAtlases, m_preparer.stats().leftovers, r.emptySlots);
+        auto const& o = m_overlapVerifier.result();
+        log::info("verify overlap: {} frames, {} draws | different: {} draws, {} regions afterwards", o.frames, o.draws, o.differentDraws, o.differentRegions);
         auto const& c = m_cullVerifier.result();
         log::info("verify culling: {} frames, {} visible, {} of them linked, {} leaving | different: {} lists, {} marks, {} active, {} bounds", c.frames, c.visible, c.linked, c.leaving, c.lists, c.marks, c.active, c.bounds);
         auto const& p = m_paintVerifier.result();
@@ -169,6 +208,8 @@ private:
             p.frames, p.objects, p.painted, p.differentObjects, p.differentSprites, p.differentColors, p.differentQuads, p.differentKeys);
     }
     ruby::Verifier m_verifier;
+    ruby::OverlapVerifier m_overlapVerifier;
+    int m_verifiedFrames = 0;
     ruby::PaintVerifier m_paintVerifier;
     ruby::CullVerifier m_cullVerifier;
     int m_culledFrames = 0;
@@ -179,7 +220,14 @@ private:
     ruby::ObjectPainter m_painter{&ruby::isPlainObject};
     ruby::SectionCuller m_culler;
     PlayLayer* m_visibleLayer = nullptr;
-    std::unordered_map<CCSpriteBatchNode*, std::uint64_t> m_preparedIn;
+    struct Known {
+        std::uint64_t frame = 0;  // in which it was prepared last
+        int index = 0, turn = 0;
+    };
+    std::unordered_map<CCSpriteBatchNode*, Known> m_known;
+    int m_turn = 0;
+    bool m_isFlashing = false;
+    float m_deltaTime = 0;
     CCArray* m_batchNodes = nullptr;
     std::uint64_t m_frame = 0;
     int m_busyFrames = 0;
@@ -205,17 +253,22 @@ class $modify(GJBaseGameLayer) {
 
     void visit() {
         auto& renderer = Renderer::get();
-        renderer.beginLevel(m_loadingProgress < 1.0f ? nullptr : m_batchNodes);
+        RUBY_MARK();
+        renderer.beginLevel(m_loadingProgress < 1.0f ? nullptr : m_batchNodes, m_flashNode && m_flashNode->isVisible());
         GJBaseGameLayer::visit();
         renderer.endLevel();
+        RUBY_SINCE("a draw");
+        RUBY_FRAME();
     }
 };
 
 class $modify(PlayLayer) {
     void updateVisibility(float dt) {
         auto& renderer = Renderer::get();
-        renderer.beginVisibility(this);
+        renderer.beginVisibility(this, dt);
+        RUBY_MARK();
         PlayLayer::updateVisibility(dt);
+        RUBY_SINCE("7 enter and area effects");
         renderer.endVisibility();
     }
 
@@ -252,7 +305,9 @@ class $modify(CCSpriteBatchNode) {
     }
 
     void visit() {
-        Renderer::get().beforeBatchNode();
+        auto& renderer = Renderer::get();
+        renderer.beforeBatchNode();
+        renderer.finish(this);
         CCSpriteBatchNode::visit();
     }
 

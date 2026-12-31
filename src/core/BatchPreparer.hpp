@@ -6,7 +6,8 @@
 // a sprite only depends on its parent sprite. So every node is sorted by one thread, and then shared out in chunks of
 // top level sprites. The results are the same to the last bit: positions use the same operations in the same order.
 //
-// OpenGL is never touched here. The caller draws the nodes afterwards, in the engine's order, on its own thread.
+// OpenGL is never touched here. The caller draws the nodes in the engine's order on its own thread, and doesn't wait for
+// all of them: it only makes sure with finish(index) that the one it is about to draw is complete.
 #include "ThreadPool.hpp"
 
 #include <algorithm>
@@ -42,7 +43,8 @@ public:
     bool isWorthwhile() const { return m_added >= kMinSpritesForThreads; }
 
     /// Adds a node that is going to be drawn in this frame.
-    void add(cocos2d::CCSpriteBatchNode* node) {
+    /// @param turn when it was drawn in the last frame, as the ones that are needed first should be done first
+    void add(cocos2d::CCSpriteBatchNode* node, int turn = 0) {
         cocos2d::CCArray* children = node->m_pChildren;
         if (!children || !children->data) return;
         const bool needsSort = node->m_bReorderChildDirty && (!node->m_bManualSortChildren || node->m_bManualSortAllChildrenDirty);
@@ -50,7 +52,7 @@ public:
         // of sprites after that. Without sorting, the engine's loops simply end at the first gap.
         const int count = needsSort ? static_cast<int>(children->data->num) : countSprites(children);
         if (count == 0 && !needsSort) return;
-        m_nodes.push_back({node, count, needsSort});
+        m_nodes.push_back({node, count, needsSort, turn, 0, 0, false});
         m_added += count;
     }
 
@@ -62,56 +64,80 @@ public:
         return count;
     }
 
-    std::vector<cocos2d::CCSpriteBatchNode*> const& prepared() const { return m_prepared; }
+    int size() const { return static_cast<int>(m_nodes.size()); }
+    cocos2d::CCSpriteBatchNode* node(int index) const { return m_nodes[index].node; }
     Stats const& stats() const { return m_stats; }
 
     void run(ThreadPool& pool) {
-        m_prepared.clear();
-        m_stats = {};
-        m_stats.batches = static_cast<int>(m_nodes.size());
-        if (m_nodes.empty()) return;
+        begin(pool);
+        finish();
+    }
 
-        // Sort the biggest first. Transform the nodes that need no sorting first, and the biggest sorted ones last.
-        std::sort(m_nodes.begin(), m_nodes.end(), [](Node const& a, Node const& b) {
-            return a.needsSort != b.needsSort ? a.needsSort : a.sprites > b.sprites;
-        });
-        m_sortCount = 0;
+    void begin(ThreadPool& pool) {
+        m_stats = {};
+        m_stats.batches = size();
+        // In the order of drawing. Among those that have to be sorted, the biggest come first, as they take longest.
+        std::sort(m_nodes.begin(), m_nodes.end(), [](Node const& a, Node const& b) { return a.turn < b.turn; });
+        m_sorts.clear();
         m_chunks.clear();
-        if (m_isSorted.size() < m_nodes.size()) m_isSorted = std::vector<std::atomic<bool>>(m_nodes.size() * 2);
-        for (std::size_t i = 0; i < m_nodes.size(); ++i) {
-            m_sortCount += m_nodes[i].needsSort;
-            m_isSorted[i].store(!m_nodes[i].needsSort, std::memory_order_relaxed);
-            m_stats.sprites += m_nodes[i].sprites;
-        }
-        for (int i = static_cast<int>(m_nodes.size()) - 1; i >= 0; --i) {
-            for (int begin = 0; begin < m_nodes[i].sprites; begin += kChunk) {
-                m_chunks.push_back({i, begin, std::min(begin + kChunk, m_nodes[i].sprites), 0, false});
+        if (m_states.size() < m_nodes.size()) m_states = std::vector<State>(m_nodes.size() * 2);
+        for (int i = 0; i < size(); ++i) {
+            Node& node = m_nodes[i];
+            if (node.needsSort) m_sorts.push_back(i);
+            node.firstChunk = static_cast<int>(m_chunks.size());
+            for (int begin = 0; begin < node.sprites; begin += kChunk) {
+                m_chunks.push_back({i, begin, std::min(begin + kChunk, node.sprites), 0, false, {}});
             }
+            node.lastChunk = static_cast<int>(m_chunks.size());
+            m_states[i].isSorted.store(!node.needsSort, std::memory_order_relaxed);
+            m_states[i].chunksLeft.store(node.lastChunk - node.firstChunk, std::memory_order_relaxed);
+            m_stats.sprites += node.sprites;
         }
+        std::sort(m_sorts.begin(), m_sorts.end(), [this](int a, int b) { return m_nodes[a].sprites > m_nodes[b].sprites; });
+        m_stats.sorted = static_cast<int>(m_sorts.size());
+        m_stats.chunks = static_cast<int>(m_chunks.size());
         m_nextSort.store(0, std::memory_order_relaxed);
         m_nextChunk.store(0, std::memory_order_relaxed);
-        for (auto& list : m_leftovers) list.sprites.clear();
+        m_pool = &pool;
+        m_isRunning = true;
+        m_hasWorkers = m_stats.sprites >= kMinSpritesForThreads && pool.size() > 0;
+        if (m_hasWorkers) pool.begin([](void* self, int thread) { static_cast<BatchPreparer*>(self)->work(thread); }, this);
+    }
 
-        if (m_stats.sprites < kMinSpritesForThreads || pool.size() == 0) {
-            work(0);
-        } else {
-            pool.run([](void* self, int thread) { static_cast<BatchPreparer*>(self)->work(thread); }, this);
+    bool isRunning() const { return m_isRunning; }
+
+    /// Returns when a node is complete. Until then, the caller helps.
+    void finish(int index) {
+        Node& node = m_nodes[index];
+        if (node.isFinished) return;
+        State& state = m_states[index];
+        while (!state.isSorted.load(std::memory_order_acquire) || state.chunksLeft.load(std::memory_order_acquire) > 0) {
+            if (!step(0)) _mm_pause();
         }
-
+        node.isFinished = true;
         // What the engine's updateQuad() does to the atlas itself, which the threads would only have fought over.
-        for (Chunk const& chunk : m_chunks) {
-            if (!chunk.isDirty) continue;
-            cocos2d::CCTextureAtlas* atlas = m_nodes[chunk.node].node->m_pobTextureAtlas;
-            atlas->setDirty(true);
-            atlas->m_uTotalQuads = std::max(atlas->m_uTotalQuads, chunk.quadsEnd);
+        cocos2d::CCTextureAtlas* const atlas = node.node->m_pobTextureAtlas;
+        for (int i = node.firstChunk; i < node.lastChunk; ++i) {
+            Chunk& chunk = m_chunks[i];
+            if (chunk.isDirty) {
+                atlas->setDirty(true);
+                atlas->m_uTotalQuads = std::max(atlas->m_uTotalQuads, chunk.quadsEnd);
+            }
+            m_stats.leftovers += static_cast<int>(chunk.leftovers.size());
+            for (cocos2d::CCSprite* sprite : chunk.leftovers) sprite->updateTransform();
         }
-        for (auto& list : m_leftovers) {
-            m_stats.leftovers += static_cast<int>(list.sprites.size());
-            for (cocos2d::CCSprite* sprite : list.sprites) sprite->updateTransform();
+    }
+
+    /// Returns when all nodes are complete and no thread is at work any more.
+    void finish() {
+        if (!m_isRunning) return;
+        m_isRunning = false;
+        if (m_hasWorkers) {
+            m_pool->finish();
+        } else {
+            work(0);
         }
-        m_stats.sorted = m_sortCount;
-        m_stats.chunks = static_cast<int>(m_chunks.size());
-        for (Node const& node : m_nodes) m_prepared.push_back(node.node);
+        for (int i = 0; i < size(); ++i) finish(i);
     }
 
 private:
@@ -119,36 +145,49 @@ private:
         cocos2d::CCSpriteBatchNode* node;
         int sprites;
         bool needsSort;
+        int turn, firstChunk, lastChunk;
+        bool isFinished;
+    };
+    struct alignas(64) State {
+        std::atomic<bool> isSorted{false};
+        std::atomic<int> chunksLeft{0};
     };
     struct Chunk {
         int node, begin, end;
         unsigned int quadsEnd;
         bool isDirty;
-    };
-    /// Sprites that have to go through the engine's own code, together with their children.
-    struct alignas(64) Leftovers {
-        std::vector<cocos2d::CCSprite*> sprites;
+        /// Sprites that have to go through the engine's own code, together with their children.
+        std::vector<cocos2d::CCSprite*> leftovers;
     };
 
     void work(int thread) {
-        for (int i; (i = m_nextSort.fetch_add(1, std::memory_order_relaxed)) < m_sortCount;) {
-            sort(m_nodes[i].node, thread);
-            m_isSorted[i].store(true, std::memory_order_release);
-        }
-        const int count = static_cast<int>(m_chunks.size());
-        for (int i; (i = m_nextChunk.fetch_add(1, std::memory_order_relaxed)) < count;) {
-            Chunk& chunk = m_chunks[i];
-            while (!m_isSorted[chunk.node].load(std::memory_order_acquire)) _mm_pause();
-            unsigned int quadsEnd = 0;
-            bool isDirty = false;
-            cocos2d::CCObject** sprites = m_nodes[chunk.node].node->m_pChildren->data->arr;
-            for (int j = chunk.begin; j < chunk.end; ++j) {
-                if (j + kPrefetch < chunk.end) prefetch(sprites[j + kPrefetch]);
-                transform(static_cast<cocos2d::CCSprite*>(sprites[j]), quadsEnd, isDirty, thread);
+        while (step(thread)) {}
+    }
+
+    /// Does one piece of work, if there is any left.
+    bool step(int thread) {
+        if (m_nextSort.load(std::memory_order_relaxed) < static_cast<int>(m_sorts.size())) {
+            int const i = m_nextSort.fetch_add(1, std::memory_order_relaxed);
+            if (i < static_cast<int>(m_sorts.size())) {
+                sort(m_nodes[m_sorts[i]].node, thread);
+                m_states[m_sorts[i]].isSorted.store(true, std::memory_order_release);
+                return true;
             }
-            chunk.quadsEnd = quadsEnd;
-            chunk.isDirty = isDirty;
         }
+        int const count = static_cast<int>(m_chunks.size());
+        if (m_nextChunk.load(std::memory_order_relaxed) >= count) return false;
+        int const i = m_nextChunk.fetch_add(1, std::memory_order_relaxed);
+        if (i >= count) return false;
+        Chunk& chunk = m_chunks[i];
+        State& state = m_states[chunk.node];
+        while (!state.isSorted.load(std::memory_order_acquire)) _mm_pause();
+        cocos2d::CCObject** const sprites = m_nodes[chunk.node].node->m_pChildren->data->arr;
+        for (int j = chunk.begin; j < chunk.end; ++j) {
+            if (j + kPrefetch < chunk.end) prefetch(sprites[j + kPrefetch]);
+            transform(static_cast<cocos2d::CCSprite*>(sprites[j]), chunk, thread);
+        }
+        state.chunksLeft.fetch_sub(1, std::memory_order_release);
+        return true;
     }
 
     static constexpr int kPrefetch = 3;
@@ -353,9 +392,9 @@ private:
     static cocos2d::ccVertex3F vertex(float x, float y, float z) { return {x, y, z}; }
 
     /// CCSprite::updateTransform(), apart from the two fields of the atlas that all sprites share.
-    void transform(cocos2d::CCSprite* sprite, unsigned int& quadsEnd, bool& isDirty, int thread) {
+    void transform(cocos2d::CCSprite* sprite, Chunk& chunk, int thread) {
         if (!isPlain(sprite, m_spaces[thread]) || (sprite->m_bDirty && sprite->m_bUseVertexMod)) {
-            m_leftovers[thread].sprites.push_back(sprite);
+            chunk.leftovers.push_back(sprite);
             return;
         }
         if (sprite->m_bDirty) {
@@ -381,8 +420,8 @@ private:
             if (!sprite->m_bDontDraw && sprite->m_pobTextureAtlas) {
                 const unsigned int index = sprite->m_uAtlasIndex;
                 sprite->m_pobTextureAtlas->m_pQuads[index] = quad;
-                quadsEnd = std::max(quadsEnd, index + 1);
-                isDirty = true;
+                chunk.quadsEnd = std::max(chunk.quadsEnd, index + 1);
+                chunk.isDirty = true;
             }
             sprite->m_bRecursiveDirty = false;
             sprite->m_bDirty = false;
@@ -390,7 +429,7 @@ private:
         cocos2d::CCArray* children = sprite->m_pChildren;
         if (!children || !children->data) return;
         for (unsigned int i = 0; i < children->data->num && children->data->arr[i]; ++i) {
-            transform(static_cast<cocos2d::CCSprite*>(children->data->arr[i]), quadsEnd, isDirty, thread);
+            transform(static_cast<cocos2d::CCSprite*>(children->data->arr[i]), chunk, thread);
         }
     }
 
@@ -413,13 +452,14 @@ private:
     IsPlainSprite m_isPlain;
     std::vector<Node> m_nodes;
     std::vector<Chunk> m_chunks;
-    std::vector<std::atomic<bool>> m_isSorted;
-    std::vector<cocos2d::CCSpriteBatchNode*> m_prepared;
-    Leftovers m_leftovers[kMaxThreads + 1];
+    std::vector<State> m_states;
+    std::vector<int> m_sorts;
+    ThreadPool* m_pool = nullptr;
+    bool m_isRunning = false, m_hasWorkers = false;
     Workspace m_spaces[kMaxThreads + 1];
     alignas(64) std::atomic<int> m_nextSort{0};
     alignas(64) std::atomic<int> m_nextChunk{0};
-    int m_sortCount = 0, m_added = 0;
+    int m_added = 0;
     Stats m_stats;
 };
 

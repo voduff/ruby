@@ -2,8 +2,8 @@
 // Does the part of PlayLayer::updateVisibility() that most objects on screen need, on several threads: giving them their
 // main and detail colour and their opacity, and putting them where triggers have moved them.
 //
-// Objects that need anything else stay with the game's own code: animated, pulsing or glowing ones, objects that are
-// still coming in, that have particles, or that have just come on screen. The game then goes through a list of only those.
+// Objects that need anything else stay with the game's own code: pulsing or glowing ones, animated ones that
+// change their picture in this frame, objects that are still coming in, that have particles, or that have just come on screen. The game then goes through a list of only those.
 //
 // Objects with the same colour, HSV and groups share a key, and the game works out the colour of a key once per frame,
 // with the first object that has it. Objects with the same key are not always the same in every detail, so it has to be
@@ -16,6 +16,7 @@
 #include "ThreadPool.hpp"
 
 #include <algorithm>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -103,8 +104,10 @@ public:
     }
 
     /// Paints what it can. The layer's list then only has the others, until restore().
-    void run(PlayLayer* layer, ThreadPool& pool) {
+    void run(PlayLayer* layer, float deltaTime, ThreadPool& pool) {
         m_layer = layer;
+        m_deltaTime = deltaTime;
+        m_time = static_cast<float>(at<double>(layer, kTotalTime));
         m_count = layer->m_activeObjectsCount;
         m_objects.assign(layer->m_activeObjects.data(), layer->m_activeObjects.data() + m_count);
         m_isPainted.assign(m_count, 0);
@@ -156,6 +159,54 @@ private:
     // Values of m_enterType, m_exitType and the enter channels.
     static constexpr int kNone = -1, kDefault = -2, kInstant = -14, kCustom = -15;
     static constexpr float kFadeWidth = 70.0f;
+
+    /// Fields of EnhancedGameObject and the layer, in GeometryDash.exe 2.2081.
+    enum Field : std::size_t {
+        kTotalTime = 0x3c8, kSyncedSlot = 0x690, kStartTime = 0x558, kPause = 0x55c, kPauseStart = 0x560, kPauseTotal = 0x564, kHasPauses = 0x570,
+        kIsSpecial = 0x572, kFrameTime = 0x574, kFrames = 0x578, kSpeed = 0x594, kUsesSpeed = 0x598, kNeedsTrigger = 0x599,
+        kSingleFrame = 0x59c, kIsOffset = 0x5a0, kIsTriggered = 0x5a1, kFrame = 0x5a8,
+    };
+    static constexpr std::uintptr_t kUpdateSyncedAnimation = 0x1a7db0;
+
+    template <class Type>
+    static Type const& at(void const* object, std::size_t offset) { return *reinterpret_cast<Type const*>(static_cast<char const*>(object) + offset); }
+
+    /// Whether EnhancedGameObject::updateSyncedAnimation() is going to return without having changed anything. At high
+    /// frame rates it mostly does, as an animation shows the same picture for several frames.
+    bool keepsPicture(GameObject* object) const {
+        if (at<std::uintptr_t>(at<void*>(object, 0), kSyncedSlot) != geode::base::get() + kUpdateSyncedAnimation) return false;
+        bool const needsTrigger = at<bool>(object, kNeedsTrigger), hasPauses = at<bool>(object, kHasPauses);
+        float const start = at<float>(object, kStartTime);
+        if (needsTrigger && !at<bool>(object, kIsTriggered)) return true;
+        if (needsTrigger && start == 0.0f) return false;
+        float time = m_time + start;
+        bool isPausing = false;
+        if (hasPauses) {
+            time = time + at<float>(object, kPauseTotal);
+            float const pause = at<float>(object, kPause);
+            if (pause > 0.0f) {
+                if (!(time - (pause + at<float>(object, kPauseStart)) < 0.0f)) return false;
+                isPausing = true;
+            }
+        }
+        int const frames = at<short>(object, kFrames) + (hasPauses || needsTrigger ? 1 : 0);
+        if (frames <= 0) return false;
+        int frame = static_cast<int>(std::max(0.0f, floorf(time / at<float>(object, kFrameTime))));
+        if (int const single = at<int>(object, kSingleFrame); single > 0) {
+            if (at<bool>(object, kIsOffset)) {
+                frame += single;
+            } else if (!needsTrigger) {
+                frame = single - 1;
+            }
+        }
+        frame = frame % frames + 1;
+        if (at<bool>(object, kUsesSpeed) && at<float>(object, kSpeed) < 0.0f) frame = frames - frame + 1;
+        int const current = at<int>(object, kFrame);
+        if ((frame == current || isPausing) && !at<bool>(object, kIsSpecial)) return true;
+        // Invisible ones don't change their picture either.
+        return !object->m_blackChildOpacityLocked && object->_realOpacity == 0 &&
+            (!object->m_colorSprite || object->m_colorSprite->getOpacity() == 0) && !object->m_isDisabled2 && current > 0;
+    }
 
     static constexpr int kLighter = 1012;  // a detail colour that depends on the object's main colour
 
@@ -257,7 +308,7 @@ private:
         if (object->m_hasAnimatedChild || object->m_unk3F8 || object->m_customGlowColor || object->m_isInvisibleBlock) return false;
         if (object->m_usesAudioScale && !object->m_hasNoAudioScale) return false;
         if (object->m_objectID == kPlainBreakableBrick || object->m_objectType == GameObjectType::Collectible) return false;
-        if (object->getHasSyncedAnimation() || object->getHasRotateAction()) return false;
+        if (object->getHasSyncedAnimation() && !keepsPicture(object)) return false;
 
         auto& state = m_layer->m_gameState;
         float const cameraX = state.m_cameraPosition.x, cameraWidth = m_layer->m_cameraWidth;
@@ -307,6 +358,7 @@ private:
             }
         }
         object->m_unk3ee = false;  // "deactivate"; all that activateObject() does with an active object
+        if (object->getHasRotateAction()) static_cast<EnhancedGameObject*>(object)->updateRotateAction(m_deltaTime);
         object->setOpacity(opacity);
 
         // applyEnterEffect() for an object that has arrived.
@@ -324,6 +376,7 @@ private:
 
     IsPlainObject m_isPlain;
     PlayLayer* m_layer = nullptr;
+    float m_deltaTime = 0, m_time = 0;
     void* m_bitsEnd = nullptr;
     std::vector<GameObject*> m_objects;
     std::vector<std::uint8_t> m_isPainted, m_opacity, m_isMixed;

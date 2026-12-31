@@ -96,6 +96,8 @@ constexpr std::uintptr_t kGameFunctions[] = {
     0x197b60,  // GameObject::setPosition
     0x198510,  // GameObject::setRScaleX
     0x198550,  // GameObject::setRScaleY
+    0x1a7310,  // EnhancedGameObject::updateRotateAction
+    0x1a7db0,  // EnhancedGameObject::updateSyncedAnimation
     0x261b10,  // GJEffectManager::colorForGroupID
     0x261760,  // GJEffectManager::colorForPulseEffect
     0x260b80,  // GJEffectManager::opacityModForGroup
@@ -106,6 +108,8 @@ constexpr char const* kPaintFunctions[] = {
     "?setOpacity@CCNodeRGBA@cocos2d@@UEAAXE@Z",
     "?setColor@CCSprite@cocos2d@@UEAAXAEBU_ccColor3B@2@@Z",
     "?updateColor@CCSprite@cocos2d@@IEAAXXZ",
+    "?setRotation@CCSprite@cocos2d@@UEAAXM@Z",
+    "?setRotation@CCNode@cocos2d@@UEAAXM@Z",
     "?setPosition@CCSprite@cocos2d@@UEAAXAEBVCCPoint@2@@Z",
     "?setPosition@CCNode@cocos2d@@UEAAXAEBVCCPoint@2@@Z",
 };

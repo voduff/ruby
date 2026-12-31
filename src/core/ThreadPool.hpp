@@ -46,11 +46,19 @@ public:
     /// Runs the job on the caller (as thread 0) and on every worker that arrives in time.
     /// The job has to share out its work by itself, and return when there is none left.
     void run(Job job, void* context) {
+        begin(job, context);
+        finish();
+    }
+
+    /// The same in two parts: the workers start, and the caller can do something else before it joins in.
+    void begin(Job job, void* context) {
         m_job = job;
         m_context = context;
         m_open.store(true);
         wake();
-        job(context, 0);
+    }
+    void finish() {
+        m_job(m_context, 0);
         m_open.store(false);
         while (m_inside.load() != 0) _mm_pause();
     }

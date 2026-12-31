@@ -3,6 +3,7 @@
 #   ./build.sh            build build/voduff.ruby.geode
 #   ./build.sh --install  also copy it into the installed game
 #   ./build.sh --verify   build build-verify/voduff.ruby.geode, which checks every frame against the engine (for testing only)
+#   ./build.sh --timing   build build-timing/voduff.ruby.geode, which logs how long each step takes (for testing only)
 #   ./build.sh --bench    build the benchmark mod in bench/ instead (for testing only)
 set -euo pipefail
 cd "$(dirname "$(readlink -f "$0")")"
@@ -23,6 +24,7 @@ for arg in "$@"; do case "$arg" in
   --install) install=1 ;;
   --bench) src=bench ;;
   --verify) out=build-verify extra=(-DRUBY_VERIFY=ON) ;;
+  --timing) out=build-timing extra=(-DRUBY_TIMING=ON) ;;
   *) echo "unknown option: $arg" >&2; exit 2 ;;
 esac; done
 

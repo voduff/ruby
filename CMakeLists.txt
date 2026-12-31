@@ -19,3 +19,8 @@ option(RUBY_VERIFY "Check every frame against the engine's own code. Slow, for t
 if (RUBY_VERIFY)
     target_compile_definitions(${PROJECT_NAME} PRIVATE RUBY_VERIFY)
 endif()
+
+option(RUBY_TIMING "Log how long each step of a frame takes." OFF)
+if (RUBY_TIMING)
+    target_compile_definitions(${PROJECT_NAME} PRIVATE RUBY_TIMING)
+endif()
