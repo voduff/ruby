@@ -2,3 +2,4 @@ build/
 bench/build/
 build-verify/
 build-timing/
+launch/

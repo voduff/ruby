@@ -8,6 +8,10 @@
 //   RUBY_BENCH_CYCLE=1         restart every 150 frames, switch Ruby off and on, leave the level, play it again, and open it
 //                              in the editor
 //   RUBY_BENCH_GPU=1           also measure the graphics card's time per frame, into gpu.csv
+//   RUBY_BENCH_MACRO=<file>    clicks to play, one "<step> <1 or 0>" per line, in steps of 1/240 s. Dying counts then
+//   RUBY_BENCH_VIDEO=<file>    write the picture of every n-th frame there, as raw RGB from the bottom up. Can be a pipe
+//   RUBY_BENCH_VIDEO_EVERY=<n> default 4
+//   RUBY_BENCH_VIDEO_FROM=<n>  first frame for it, default 0
 //   RUBY_BENCH_PROFILE=1       sample where the main thread is, into samples.txt: frame, stage, module, offset
 #include <Geode/Geode.hpp>
 #include <Geode/modify/CCDirector.hpp>
@@ -39,6 +43,10 @@ struct Bench {
     int frames = 3000, frame = 0;
     float dt = 1.0f / 60.0f;
     std::set<int> shots;
+    std::vector<std::pair<int, bool>> clicks;
+    std::size_t nextClick = 0;
+    std::FILE* video = nullptr;
+    int videoEvery = 4, videoFrom = 0, deaths = 0;
     double t[kStageCount] = {};
     std::vector<std::array<float, kStageCount + 1>> rows;
     std::ofstream hashes;
@@ -156,7 +164,18 @@ void screenshot(int frame) {
     for (int y = vp[3] - 1; y >= 0; --y) f.write(reinterpret_cast<char*>(&pixels[y * vp[2] * 3]), vp[2] * 3);
 }
 
+void recordFrame() {
+    static std::vector<unsigned char> pixels;
+    GLint vp[4];
+    glGetIntegerv(GL_VIEWPORT, vp);
+    pixels.resize(vp[2] * vp[3] * 3);
+    glPixelStorei(GL_PACK_ALIGNMENT, 1);
+    glReadPixels(0, 0, vp[2], vp[3], GL_RGB, GL_UNSIGNED_BYTE, pixels.data());
+    std::fwrite(pixels.data(), 1, pixels.size(), g.video);
+}
+
 void finish() {
+    if (g.video) std::fclose(g.video);
     g.done = true;
     g.playing = false;
     if (g_isSampling) writeSamples();
@@ -237,6 +256,12 @@ $on_mod(Loaded) {
     g.dt = std::stof(env("RUBY_BENCH_DT", "0.0166666667"));
     std::stringstream shots(env("RUBY_BENCH_SHOTS"));
     for (std::string part; std::getline(shots, part, ',');) g.shots.insert(std::stoi(part));
+    if (std::ifstream macro(env("RUBY_BENCH_MACRO")); macro) {
+        for (int step, down; macro >> step >> down;) g.clicks.emplace_back(step, down != 0);
+    }
+    if (auto const video = env("RUBY_BENCH_VIDEO"); !video.empty()) g.video = std::fopen(video.c_str(), "wb");
+    g.videoEvery = std::stoi(env("RUBY_BENCH_VIDEO_EVERY", "4"));
+    g.videoFrom = std::stoi(env("RUBY_BENCH_VIDEO_FROM", "0"));
     if (g.hash) g.hashes.open(g.out + "/hashes.txt");
 }
 
@@ -261,7 +286,10 @@ class $modify(CCScheduler) {
 
 class $modify(PlayLayer) {
     void destroyPlayer(PlayerObject* player, GameObject* object) {
-        if (g.active && object != m_anticheatSpike) return;
+        if (g.active && object != m_anticheatSpike) {
+            if (!g.clicks.empty() && g.playing && g.deaths++ < 5) log::info("would have died in frame {}, at x {}", g.frame, player->getPositionX());
+            return;
+        }
         PlayLayer::destroyPlayer(player, object);
     }
     void startGame() {
@@ -284,6 +312,10 @@ class $modify(PlayLayer) {
 
 class $modify(GJBaseGameLayer) {
     void update(float dt) {
+        if (auto* layer = PlayLayer::get(); g.playing && layer == static_cast<GJBaseGameLayer*>(this)) {
+            int const step = static_cast<int>(std::lround(layer->m_attemptTime * 240.0));
+            while (g.nextClick < g.clicks.size() && g.clicks[g.nextClick].first <= step) handleButton(g.clicks[g.nextClick++].second, 1, true);
+        }
         StageTimer t(kUpdate);
         GJBaseGameLayer::update(dt);
     }
@@ -336,6 +368,7 @@ class $modify(CCTextureAtlas) {
 class $modify(CCEGLView) {
     void swapBuffers() {
         if (g.playing && g.shots.contains(g.frame)) screenshot(g.frame);
+        if (g.playing && g.video && g.frame >= g.videoFrom && (g.frame - g.videoFrom) % g.videoEvery == 0) recordFrame();
         static bool const measuresGpu = env("RUBY_BENCH_GPU") == "1";
         if (g.playing && measuresGpu) g_gpu.onSwap();
         {
